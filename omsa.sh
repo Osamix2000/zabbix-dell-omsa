@@ -69,6 +69,7 @@ HELP
 	${SCRIPT_NAME} --help
 	${SCRIPT_NAME} --backend-status
 	${SCRIPT_NAME} --test-omsa
+	${SCRIPT_NAME} --test-ism
 	${SCRIPT_NAME} --test-local
 	${SCRIPT_NAME} --test-ipmi
 	${SCRIPT_NAME} --test-perccli
@@ -83,6 +84,7 @@ HELP
 	stag                          サービスタグを取得
 	bios                          BIOSバージョンを取得
 	idrac                         iDRAC/BMC情報を取得
+	ismstatus                     iSMサービスとiDRACの接続状態を取得
 	status                        全体状態を取得
 	fandiscovery                  ファン一覧を取得
 	fanstatus <fan> <status|rpm>  ファン状態/RPMを取得
@@ -2035,6 +2037,58 @@ function TestOMSA {
 	fi
 }
 
+function ISMAvailable {
+	[ -x /opt/dell/srvadmin/iSM/bin/dcismcfg ]
+}
+
+function ISMRun {
+	LC_ALL=C RunWithTimeoutValue "$COMMAND_TIMEOUT" /opt/dell/srvadmin/iSM/bin/dcismcfg --getismstatus 2>&1
+}
+
+# iSM自身の接続状態を監視する。ハードウェア全体のヘルスとは別の項目として扱う。
+# 既知の出力のみ正常と判定し、コマンドエラーや未知の出力を正常扱いしない。
+function ISMConnectionStatus {
+	local OUT RC=0 VALUE
+	if ! ISMAvailable; then
+		PrintValue "none" "Unsupported"
+		return
+	fi
+
+	OUT="$(ISMRun)" || RC=$?
+	if [ "$RC" -eq 124 ]; then
+		PrintValue "iSM" "Timeout"
+		return
+	fi
+	OUT="$(printf '%s\n' "$OUT" | tr -d '\r' | Trim | sed '/^$/d')"
+	case "$OUT" in
+		"The iDRAC Service Module (iSM) service is running and connected to iDRAC.")
+			if [ "$RC" -eq 0 ]; then
+				VALUE="OK"
+			else
+				VALUE="Unknown"
+			fi
+			;;
+		"The iDRAC Service Module (iSM) service is not running."|"Unable to run the command because iSM service is not started."*)
+			VALUE="NotRunning"
+			;;
+		"The iDRAC Service Module is running with Limited Functionality Mode"*)
+			VALUE="Limited"
+			;;
+		"Unable to communicate with iDRAC."*)
+			VALUE="Disconnected"
+			;;
+		*)
+			VALUE="Unknown"
+			;;
+	esac
+	PrintValue "iSM" "$VALUE"
+}
+
+function TestISM {
+	printf 'iSM: %s\n' "$(ISMConnectionStatus)"
+	echo
+}
+
 function TestDmidecode {
 	IsCommand dmidecode && echo "dmidecode: OK" || echo "dmidecode: Unsupported"
 }
@@ -2133,6 +2187,9 @@ function HandleArgs {
 		--test-omsa)
 			TestOMSA
 			;;
+		--test-ism)
+			TestISM
+			;;
 		--test-local)
 			TestLocal
 			;;
@@ -2211,6 +2268,9 @@ function HandleArgs {
 			;;
 		idrac)
 			SystemIdracVersion
+			;;
+		ismstatus)
+			ISMConnectionStatus
 			;;
 		status)
 			SystemStatus

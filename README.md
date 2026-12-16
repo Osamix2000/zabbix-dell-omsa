@@ -666,6 +666,28 @@ chmod 600 /home/zabbix/.config/dell-redfish.conf
 /home/zabbix/.sh/omsa.sh --test-omsa
 ```
 
+iDRAC Service Module (iSM) が導入されている場合は、OMSAとは別にiSM自身の稼働・iDRACへの接続状態を確認できます。
+
+```shell
+/home/zabbix/.sh/omsa.sh --test-ism
+/home/zabbix/.sh/omsa.sh ismstatus
+/home/zabbix/.sh/omsa.sh --source ismstatus
+zabbix_agentd -t 'omsa.ismstatus'
+```
+
+この項目は `/opt/dell/srvadmin/iSM/bin/dcismcfg --getismstatus` の出力を解析します。
+返却値は `OK` (稼働・iDRAC接続済み)、`NotRunning`、`Limited`、`Disconnected`、`Timeout`、`Unsupported`、`Unknown` のいずれかです。
+コマンドの終了コードが異常の場合は、正常メッセージが含まれていても `OK` にしません。
+既存のシステムヘルスや取得優先順位とは独立しており、既存のZabbixテンプレートには自動追加しません。
+必要なホストに `omsa.ismstatus` の文字列アイテムを追加して利用してください。
+SNMPによるハードウェア取得やRedfishの拡張は別途検証します。
+
+回帰テスト:
+
+```shell
+bash tests/omsa-ism-status-test.sh
+```
+
 ```shell
 /home/zabbix/.sh/omsa.sh --test-local
 ```
