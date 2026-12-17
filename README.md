@@ -782,6 +782,38 @@ bash tests/omsa-ism-thermal-psu-test.sh
 
 温度・PSU関連の回帰テストにはPython 3が必要です。
 
+R260実機では、CPU温度・吸気温度・DIMM最大温度の3件が発見され、個別値の取得とPSUの空Discoveryも正常に動作しました。<br>
+
+### 消費電力・バッテリーの未提供項目
+
+R260の検証構成では、RedfishのPowerControl及びPowerSuppliesが空であり、iDRAC直接SNMPとiSM-SNMPでも現在の消費電力・バッテリーの有効な読み取り値を確認できませんでした。<br>
+IPMIのPower Supply、Current、BatteryセンサーもDisabledでした。<br>
+SNMP上の電力履歴の0を現在の消費電力とみなしたり、Disabledのセンサーを正常な電源・バッテリーとして扱ったりしません。<br>
+
+| 項目 | 当該R260での期待値 | 取得元 |
+|---|---|---|
+| `psudiscovery` | 空のDiscovery | `none` |
+| `pwrdiscovery` | 空のDiscovery | `none` |
+| `battdiscovery` | 空のDiscovery | `none` |
+| `cmos` | `Unsupported` | `none` |
+| `battstatus 0 health` (既存テンプレートの固定アイテム) | `Unsupported` | `none` |
+
+これは当該実機の取得可否を示す結果であり、部品そのものが存在しないことや、他のR260・他機種でも監視できないことを示すものではありません。<br>
+Redfish電力監視では、従来の簡易JSON解析による `redfish-pwr:N` の採番を維持しつつ、`PowerConsumedWatts` がnull、非数値、負数又は明示的に無効な状態の場合はDiscoveryから除外します。<br>
+実測値として返った0 Wは有効です。<br>
+既存Numericアイテムとの互換性のため、`pwrstatus` の取得不可時の従来値0は維持しており、必要に応じて `--source pwrstatus <index>` の `none` と区別してください。<br>
+OMSAの電力・バッテリー監視及び既存perccliのバッテリー取得処理は今回変更していません。<br>
+
+```shell
+/home/zabbix/.sh/omsa.sh pwrdiscovery
+/home/zabbix/.sh/omsa.sh battdiscovery
+/home/zabbix/.sh/omsa.sh battstatus 0 health
+/home/zabbix/.sh/omsa.sh cmos
+bash tests/omsa-power-battery-compat-test.sh
+```
+
+Redfish電力の項目定義: [DMTF Redfish Schema Guide (Power)](https://redfish.dmtf.org/schemas/DSP2046_2019.1.html)
+
 <a id="manual-check"></a>
 
 ## 🧪 手動確認

@@ -2155,17 +2155,35 @@ function PowerDiscoveryOMSA {
 	printf '{\n"data":[%s\n]}\n' "$JSON"
 }
 
+# 従来のRedfish電力IDの採番を維持し、実測値のない候補を除外する。
+# PowerConsumedWattsはnullになり得るため、キーの存在だけでは判定しない。
+function PowerReadingRedfishLine {
+	local LINE="$1" VALUE
+	if printf '%s\n' "$LINE" | grep -Eq '"Status"[[:space:]]*:[[:space:]]*\{[^}]*"State"[[:space:]]*:[[:space:]]*"(Absent|Disabled|UnavailableOffline)"'; then
+		return 1
+	fi
+	# 数値の後にJSON区切りが必要。null、文字列、負数、不正トークンは除外。
+	VALUE="$(printf '%s\n' "$LINE" | sed -nE 's/.*"PowerConsumedWatts"[[:space:]]*:[[:space:]]*((0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?)[[:space:]]*[,}].*/\1/p' | head -1)"
+	[ -n "$VALUE" ] || return 1
+	# JSON数値の指数形式も許容するが、浮動小数点のオーバーフローは採用しない。
+	LC_ALL=C awk -v V="$VALUE" 'BEGIN {
+		if (tolower(sprintf("%g", V+0)) ~ /inf|nan/) exit 1
+	}' || return 1
+	printf '%s\n' "$VALUE"
+}
+
 function PowerDiscoveryRedfish {
-	local OUT RESULT JSON LINE NAME INDEX N
+	local OUT RESULT="" JSON LINE NAME INDEX N=0 VALUE
 	OUT="$(RedfishPowerOutput)" || return 1
-	N=0
 	while IFS= read -r LINE; do
 		printf '%s\n' "$LINE" | grep -q '"PowerConsumedWatts"' || continue
+		# 値がない候補も従来のIndexを消費し、後続の監視IDを詰めない。
+		INDEX="redfish-pwr:$N"
 		NAME="$(JsonStringValueFromLine "$LINE" "Name" | Trim)"
 		[ -n "$NAME" ] || NAME="Power Consumption $N"
-		INDEX="redfish-pwr:$N"
-		RESULT+="$(printf '\n{\n\"{#PWRINDEX}\": \"%s\",\n\"{#PWRNAME}\": \"%s\"\n},' "$(echo "$INDEX" | JsonEscape)" "$(echo "$NAME" | JsonEscape)")"
 		N=$((N + 1))
+		VALUE="$(PowerReadingRedfishLine "$LINE")" || continue
+		RESULT+="$(printf '\n{\n\"{#PWRINDEX}\": \"%s\",\n\"{#PWRNAME}\": \"%s\"\n},' "$(echo "$INDEX" | JsonEscape)" "$(echo "$NAME" | JsonEscape)")"
 	done <<< "$(printf '%s\n' "$OUT" | JsonObjectLines)"
 	[ -n "$RESULT" ] || return 1
 	JSON="$(echo "$RESULT" | sed '$s/,$//')"
@@ -2214,7 +2232,7 @@ function PowerStatusRedfish {
 		')"
 	fi
 	[ -n "$LINE" ] || return 1
-	VALUE="$(JsonNumberValueFromLine "$LINE" "PowerConsumedWatts")"
+	VALUE="$(PowerReadingRedfishLine "$LINE")" || return 1
 	[ -n "$VALUE" ] || return 1
 	printf '%s\n' "$VALUE"
 }
