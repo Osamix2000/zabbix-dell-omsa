@@ -474,7 +474,7 @@ function QueryOMSABmc {
 	OUT_BMC="$(OMSARun chassis bmc 2>/dev/null)" || true
 	OUT="${OUT_REMOTE}"
 	[ -n "$OUT_BMC" ] && OUT="${OUT}${OUT:+$'\n'}${OUT_BMC}"
-	if [ -z "$OUT" ]; then
+	if [ -z "$OUT" ] && [ -x "$OMSABIN" ]; then
 		sleep 1
 		OUT_REMOTE="$(OMSARun chassis remoteaccess 2>/dev/null)" || true
 		OUT_BMC="$(OMSARun chassis bmc 2>/dev/null)" || true
@@ -734,7 +734,7 @@ function RacadmLicense {
 ' "$VALUE"
 }
 
-function RedfishLicense {
+function RedfishLicenseLegacy {
 	local OUT MEMBER VALUE
 	OUT="$(RedfishGet /redfish/v1/Dell/Managers/iDRAC.Embedded.1/DellLicenseCollection 2>/dev/null)" || return 1
 	[ -n "$OUT" ] || return 1
@@ -759,6 +759,113 @@ function RedfishLicense {
 	VALUE="$(NormalizeLicenseValue "$VALUE")" && { printf '%s
 ' "$VALUE"; return 0; }
 	return 1
+}
+
+# Dell OEMの新旧APIで、JSON配列と従来の文字列の両方を厳密に解析する。
+# メンバーのURIはiDRACライセンス用の既知のパスだけを許可し、認証情報を別の接続先に送らない。
+function RedfishLicenseMembers {
+	local OUT="$1"
+	printf '%s\n' "$OUT" | python3 -c '
+import json
+import re
+import sys
+
+try:
+	data = json.load(sys.stdin)
+	members = data.get("Members")
+	if not isinstance(members, list) or not 1 <= len(members) <= 8:
+		sys.exit(1)
+	# 不完全なページからライセンスを断定しない。
+	if data.get("Members@odata.nextLink") or data.get("Members@odata.count", len(members)) != len(members):
+		sys.exit(1)
+	pattern = re.compile(r"/redfish/v1/(?:Managers/iDRAC\.Embedded\.1/Oem/Dell/DellLicenses|Dell/Managers/iDRAC\.Embedded\.1/DellLicenseCollection)/[A-Za-z0-9_.~-]+")
+	uris = []
+	for member in members:
+		uri = member.get("@odata.id")
+		if not isinstance(uri, str) or not pattern.fullmatch(uri) or uri.rsplit("/", 1)[-1] in (".", ".."):
+			sys.exit(1)
+		uris.append(uri)
+	if len(set(uris)) != len(uris):
+		sys.exit(1)
+	print("\n".join(uris))
+except (ValueError, TypeError, AttributeError):
+	sys.exit(1)
+' 2>/dev/null
+}
+
+function RedfishLicenseDescription {
+	local OUT="$1" LEGACY="$2"
+	printf '%s\n' "$OUT" | python3 -c '
+import json
+import re
+import sys
+
+try:
+	data = json.load(sys.stdin)
+	status = data.get("Status", {})
+	if not isinstance(status, dict):
+		sys.exit(2)
+	if status.get("State", "Enabled") != "Enabled":
+		sys.exit(1)
+	state = data.get("LicenseStatus")
+	if state is not None and (not isinstance(state, str) or state.lower() not in ("ok", "active", "valid", "installed", "enabled")):
+		sys.exit(1)
+	def valid(value):
+		return (
+			isinstance(value, str) and len(value) <= 200
+			and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+			and not re.search(r"\b(?:expired|revoked|invalid)\b", value, re.I)
+			and (
+				(re.match(r"^(?:Dell[ -]+)?iDRAC[0-9]*\b", value, re.I) and re.search(r"\b(?:Enterprise|Express|Basic|Datacenter|Data[ -]?Center)\b", value, re.I))
+				or (sys.argv[1] == "1" and re.fullmatch(r"Enterprise|Express|Basic|Datacenter|Data[ -]?Center", value, re.I))
+			)
+		)
+	descriptions = data.get("LicenseDescription", [])
+	if isinstance(descriptions, str):
+		descriptions = [descriptions]
+	if not isinstance(descriptions, list):
+		sys.exit(2)
+	if sys.argv[1] == "1" and not descriptions:
+		descriptions = [data.get("LicenseType"), data.get("Name")]
+	values = {v for v in descriptions if valid(v)}
+	if len(values) > 1:
+		sys.exit(2)
+	if not values:
+		sys.exit(1)
+	print(values.pop())
+except (ValueError, TypeError, AttributeError):
+	sys.exit(2)
+' "$LEGACY" 2>/dev/null
+}
+
+function RedfishLicense {
+	local OUT MEMBERS MEMBER VALUE RESULT="" LEGACY=0 RC
+	# python3は任意依存。既存の旧API解析も維持する。
+	if ! IsCommand python3; then
+		RedfishLicenseLegacy
+		return
+	fi
+	OUT="$(RedfishGet /redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/DellLicenses)" || {
+		LEGACY=1
+		OUT="$(RedfishGet /redfish/v1/Dell/Managers/iDRAC.Embedded.1/DellLicenseCollection)" || return 1
+	}
+	# 旧APIがライセンス本体を直接返す環境も維持する。
+	if [ "$LEGACY" = "1" ]; then
+		VALUE="$(RedfishLicenseDescription "$OUT" 1)" && { printf '%s\n' "$VALUE"; return 0; }
+	fi
+	MEMBERS="$(RedfishLicenseMembers "$OUT")" || return 1
+	while IFS= read -r MEMBER; do
+		OUT="$(RedfishGet "$MEMBER")" || return 1
+		RC=0
+		VALUE="$(RedfishLicenseDescription "$OUT" "$LEGACY")" || RC=$?
+		[ "$RC" -ne 2 ] || return 1
+		[ "$RC" -eq 0 ] || continue
+		# 異なる種別が複数ある場合、どれが有効なライセンスか推測しない。
+		[ -z "$RESULT" ] || [ "$RESULT" = "$VALUE" ] || return 1
+		RESULT="$VALUE"
+	done <<< "$MEMBERS"
+	[ -n "$RESULT" ] || return 1
+	printf '%s\n' "$RESULT"
 }
 
 function DmiGet {
@@ -2370,9 +2477,97 @@ function PowerStatus {
 	PrintValue "none" "0"
 }
 
+# 管理ポートのNIC.1から取得し、OS-to-iDRAC用USB NICや接続先IPを代用しない。
+# 管理設定の変更は行わず、既存のOMSA取得が失敗した場合のみ呼び出す。
+function BmcInfoRedfish {
+	local MODE="$1" OUT
+	IsCommand python3 || return 2
+	case "$MODE" in
+		ipv4|ipv4_source|ipv4_subnet|ipv4_gateway|mac)
+			OUT="$(RedfishGet /redfish/v1/Managers/iDRAC.Embedded.1/EthernetInterfaces/NIC.1)" || return 2
+			;;
+		ipmi_over_lan|sol_enabled)
+			OUT="$(RedfishGet /redfish/v1/Managers/iDRAC.Embedded.1/Attributes)" || return 2
+			;;
+		*) return 1 ;;
+	esac
+	printf '%s\n' "$OUT" | python3 -c '
+import ipaddress
+import json
+import re
+import sys
+
+try:
+	data = json.load(sys.stdin)
+	mode = sys.argv[1]
+	if mode in ("ipmi_over_lan", "sol_enabled"):
+		attrs = data.get("Attributes", {})
+		keys = ("IPMILan.1.Enable",) if mode == "ipmi_over_lan" else ("SerialOverLAN.1.Enable", "SOL.1.Enable")
+		values = [attrs[key] for key in keys if key in attrs]
+		if not values or any(v not in ("Enabled", "Disabled") or v != values[0] for v in values):
+			sys.exit(1)
+		print(values[0])
+		sys.exit(0)
+	if data.get("Id") != "NIC.1" or data.get("InterfaceEnabled") is not True:
+		sys.exit(1)
+	status = data.get("Status", {})
+	if not isinstance(status, dict) or status.get("State", "Enabled") != "Enabled":
+		sys.exit(1)
+	if mode == "mac":
+		mac = data.get("MACAddress")
+		if not isinstance(mac, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac):
+			sys.exit(1)
+		if int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":
+			sys.exit(1)
+		print(mac.lower())
+		sys.exit(0)
+	rows = data.get("IPv4Addresses")
+	if not isinstance(rows, list):
+		sys.exit(1)
+	def ipv4(value):
+		if not isinstance(value, str):
+			raise ValueError()
+		return ipaddress.IPv4Address(value)
+	valid_rows = []
+	for row in rows:
+		try:
+			addr = ipv4(row.get("Address"))
+			if addr.is_unspecified or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved:
+				continue
+			valid_rows.append(row)
+		except (ValueError, AttributeError, TypeError):
+			continue
+	if len(valid_rows) != 1:
+		sys.exit(1)
+	row = valid_rows[0]
+	if mode == "ipv4":
+		value = str(ipv4(row.get("Address")))
+	elif mode == "ipv4_source":
+		value = row.get("AddressOrigin")
+		if value not in ("Static", "DHCP"):
+			sys.exit(1)
+	elif mode == "ipv4_subnet":
+		mask = ipv4(row.get("SubnetMask"))
+		if ipaddress.IPv4Network("0.0.0.0/" + str(mask)).netmask != mask:
+			sys.exit(1)
+		value = str(mask)
+	elif mode == "ipv4_gateway":
+		# 設定値そのものを監視し、別サブネットのゲートウェイも修正・推測しない。
+		gateway = ipv4(row.get("Gateway"))
+		if gateway.is_loopback or gateway.is_multicast or gateway.is_reserved:
+			sys.exit(1)
+		value = str(gateway)
+	else:
+		sys.exit(1)
+	print(value)
+except (ValueError, TypeError, AttributeError):
+	sys.exit(1)
+' "$MODE" 2>/dev/null
+}
+
 function BmcInfo {
 	local MODE="$1"
-	local OUT VALUE FIELD SUMMARY
+	local OUT VALUE FIELD SUMMARY RF_RC
 	OUT="$(OMSABmcOutput 2>/dev/null)" || true
 	if [ -n "$OUT" ]; then
 		case "$MODE" in
@@ -2451,9 +2646,23 @@ function BmcInfo {
 			VALUE="$(IPMIRun mc info | awk -F':' '/IPMI Version/ {print $2; exit}' | Trim)"
 			[ -n "$VALUE" ] && PrintValue "ipmitool" "$VALUE" || PrintValue "none" "Unknown"
 			;;
-		mac)
-			VALUE="$(RedfishServiceRootValue ManagerMACAddress)"
-			[ -n "$VALUE" ] && PrintValue "Redfish" "$VALUE" || PrintValue "none" "Unknown"
+		ipv4|ipv4_source|ipv4_subnet|ipv4_gateway|ipmi_over_lan|sol_enabled|mac)
+			RF_RC=0
+			VALUE="$(BmcInfoRedfish "$MODE")" || RF_RC=$?
+			if [ "$RF_RC" -eq 0 ] && [ -n "$VALUE" ]; then
+				PrintValue "Redfish" "$VALUE"
+				return
+			fi
+			# 旧APIしか使えない環境のMAC取得は従来通り。NIC.1の無効・不正値は代用しない。
+			if [ "$MODE" = "mac" ]; then
+				if [ "$RF_RC" -eq 2 ]; then
+					VALUE="$(RedfishServiceRootValue ManagerMACAddress)" || VALUE=""
+					[ -n "$VALUE" ] && PrintValue "Redfish" "$VALUE" && return
+				fi
+				PrintValue "none" "Unknown"
+			else
+				PrintValue "none" "Unsupported"
+			fi
 			;;
 		*)
 			PrintValue "none" "Unsupported"

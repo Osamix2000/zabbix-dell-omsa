@@ -250,13 +250,36 @@ iDRACライセンスは、取得できる環境と取得できない環境があ
 取得優先順位は以下です。
 
 1. OMSA
-2. iDRAC9/10 Redfish `DellLicenseCollection`
+2. iDRAC9/10 Redfish Dell OEM `DellLicenses` (旧API `DellLicenseCollection` にも対応)
 3. `racadm license view`
 4. `Unsupported`
 
 OMSAで`Baseboard Management Controller`等の値が取得できた場合は、OMSAの値としてそのまま出力します。<br>
 OMSAで取得できなかった後に、Redfishや`racadm`等の非OMSA取得元で`BMC`や`Baseboard`系の値しか判断できない場合は、ライセンス種別ではない為`Unsupported`を返します。<br>
 iDRAC8以下では、Redfishでライセンス種別を取得できない前提です。
+
+PowerEdge R260のiDRAC9では、`/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/DellLicenses` のメンバーからライセンス名を取得します。<br>
+`LicenseDescription` の文字列・配列の両形式に対応し、iDRACのライセンス説明を採用します。<br>
+標準LicenseServiceの`Name`が識別子のみの場合はライセンス種別として採用しません。<br>
+無効・期限切れと明示されたライセンスや無関係なライセンスは除外し、複数の種別が混在して判断できない場合や不完全な応答はRedfish取得不可として扱います。<br>
+`python3` は新しいJSON解析に使用する任意依存であり、未導入時には従来の旧API解析を使用します。
+
+### OMSA未導入環境のiDRACネットワーク情報
+
+OMSAの従来のBMC取得及びsystem summary補完を優先します。<br>
+取得できない場合、Redfishの管理ポート `/redfish/v1/Managers/iDRAC.Embedded.1/EthernetInterfaces/NIC.1` からIPv4アドレス・取得方式・サブネット・ゲートウェイ・MACアドレスを取得します。<br>
+OS-to-iDRAC USB NICのリンクローカルIPv4や接続先URLのIPは管理IPとして代用しません。<br>
+管理ポートのIPv4が複数あり一意に判断できない場合は取得不可とします。<br>
+管理ポートAPIが利用できない旧環境のMAC取得は従来のService Root補完を維持します。<br>
+`IPMILan.1.Enable` 等の管理設定は`Attributes` から取得し、設定のない項目はUnsupportedのままとします。<br>
+`python3` がなければ新しい取得処理は使用しません。iDRAC及びホストOSの設定は変更しません。
+
+```shell
+/home/zabbix/.sh/omsa.sh bmc ipv4
+/home/zabbix/.sh/omsa.sh bmc device_type
+/home/zabbix/.sh/omsa.sh --source bmc device_type
+bash tests/omsa-redfish-bmc-compat-test.sh
+```
 
 <a id="status-values"></a>
 
@@ -1032,6 +1055,7 @@ bash tests/omsa-security-compat-test.sh
 bash tests/omsa-parser-compat-test.sh
 bash tests/omsa-binary-selection-test.sh
 bash tests/omsa-bmc-ipv4-compat-test.sh
+bash tests/omsa-redfish-bmc-compat-test.sh
 bash tests/omsa-pdisk-id-compat-test.sh
 /home/zabbix/.sh/omsa.sh --backend-status
 ```
@@ -1045,7 +1069,7 @@ bash tests/omsa-pdisk-id-compat-test.sh
 - OMSAが異常値を返した場合は、その値を採用します。
 - Redfishは取れる環境だけ補助的に使います。
 - iDRAC8以下ではRedfishでライセンス取得できない前提です。
-- iDRAC9/10では`DellLicenseCollection`を試します。
+- iDRAC9/10ではDell OEMの`DellLicenses`を優先し、旧APIの`DellLicenseCollection`にも対応します。
 - iDRAC10はBasic認証だけを前提にしない方針ですが、現時点では実機未検証です。
 - `Unsupported`は非対応や未導入を表す為、原則として障害扱いしない想定です。
 - `Unknown`や`Timeout`は監視上の注意対象にするか検討してください。
