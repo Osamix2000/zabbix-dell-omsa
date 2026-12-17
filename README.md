@@ -197,7 +197,7 @@ OMSAで取得できなかった項目だけ、OMSA以外の方法で取得を試
 | 取得元 | 主な用途 |
 |---|---|
 | OMSA | 既存OMSA監視環境での最優先取得元 |
-| iSM-SNMP (開発中) | 明示設定時の全体ヘルス、ファン、RAM |
+| iSM-SNMP (開発中) | 明示設定時の全体ヘルス、ファン、RAM、物理/仮想ディスク、PERCコントローラー手動診断 |
 | dmidecode | モデル、サービスタグ、BIOSバージョン |
 | ipmitool -I open | BMC/iDRAC基本情報、温度、ファン、PSU系センサー |
 | perccli | PERC、RAID、物理ディスク、仮想ディスク、BBU/CV |
@@ -655,9 +655,9 @@ chmod 600 /home/zabbix/.config/dell-redfish.conf
 ## iSM In-band SNMP Get (開発中)
 
 PowerEdge R260で、iDRAC Service Module (iSM) を経由してホストOSのNet-SNMPからDell固有OIDを取得する方式を検証しています。
-本段階の対象はシステム全体のヘルス、ファンの一覧・状態・RPM、RAMの一覧・状態です。
+本段階の対象はシステム全体のヘルス、ファンの一覧・状態・RPM、RAMの一覧・状態、物理ディスクの一覧・状態・故障予測、仮想ディスクの一覧・状態・RAID種類・容量です。
 OMSAによる取得を最優先とし、これらの項目はOMSAで取得できない場合にiSM-SNMP、従来の取得元の順に試します。
-ディスク、温度、PSU、消費電力、バッテリーへのiSM-SNMP対応は別途実装・検証します。
+温度、PSU、消費電力、バッテリーへのiSM-SNMP対応は別途実装・検証します。
 
 ### 利用条件
 
@@ -705,7 +705,42 @@ bash tests/omsa-ism-snmp-test.sh
 RAMはSNMPの行番号ではなくスロット名に基づく `ism-ram:DIMM.Socket.A1` 等のIDを利用します。
 R260のファン名は既存IPMIの `Fan1A` 等と互換性を保ちます。
 正常な0rpmと取得失敗を内部で区別し、既存の返却形式を維持します。
-本段階は模擬応答による回帰テスト済みですが、実装後の実機及びZabbix Agentからの検証は別途必要です。
+2026年12月17日にR260で全体ヘルス、ファン7件のDiscovery、代表ファンの状態・RPM、RAM2件のDiscovery・状態が正常に取得できることを確認しました。
+ストレージ実装は模擬応答による回帰テスト済みですが、実装後の実機及びZabbix Agentからの検証は別途必要です。
+
+### iSM-SNMPによるストレージ監視
+
+物理ディスクの名称とFQDDをIndexで結合し、例えば `0:1:0` を物理ディスクIDとして使用します。
+仮想ディスクはユーザーが設定できる名称ではなくFQDDからIDを取り出します。
+コントローラーは `ism-ctrl:RAID.Slot.2-1` 等の専用IDで識別するため、異なるコントローラーで同じディスクIDが存在しても混同しません。
+SNMPの行Indexは恒久的なIDとして使用しません。
+対応付けできない構成・不完全な一覧はSNMPのDiscoveryとして採用せず、既存の取得経路を試します。
+初期実装の対応対象はRAID FQDDを持つ、検証した形式のディスクです。非RAID、NVMe独自構成等のFQDD形式は別途検証します。
+
+既存OMSA/perccli用の数値コントローラーIDの取得処理は維持します。
+iSM-SNMPによって新規発見されたIDは専用の取得元で取得し、SNMPが失敗した場合に別の数値コントローラーIDを推測して問い合わせることはありません。
+既存perccli環境でiSM-SNMPを新たに有効化した場合はDiscoveryのIDが変わる可能性があるため、履歴への影響を事前に確認してください。
+
+物理ディスクの状態及び故障予測、仮想ディスクの状態及びコンポーネントヘルスは別のOIDの値として扱います。
+物理ディスクの補助的な操作状態を取得できる場合はリビルド・消去・コピーを識別します。
+仮想ディスクで状態又はヘルスのいずれかが異常の場合、もう一方の正常値で上書きしません。
+容量はMIBのMB報告値から既存の `SIZE_BASE` 設定に従い換算するため、バイト単位の厳密な実容量とは異なる場合があります。
+コントローラー名・Rollup・Component状態を確認する手動診断も利用できます (既存のZabbixテンプレートにコントローラー専用アイテムを追加するものではありません)。
+
+```shell
+/home/zabbix/.sh/omsa.sh --test-ism-storage
+/home/zabbix/.sh/omsa.sh pddiscovery
+/home/zabbix/.sh/omsa.sh pdstatus 0:1:0 ism-ctrl:RAID.Slot.2-1 status
+/home/zabbix/.sh/omsa.sh pdstatus 0:1:0 ism-ctrl:RAID.Slot.2-1 pfailure
+/home/zabbix/.sh/omsa.sh vddiscovery
+/home/zabbix/.sh/omsa.sh vdstatus 0 ism-ctrl:RAID.Slot.2-1 status
+/home/zabbix/.sh/omsa.sh vdstatus 0 ism-ctrl:RAID.Slot.2-1 raid
+/home/zabbix/.sh/omsa.sh vdstatus 0 ism-ctrl:RAID.Slot.2-1 size
+bash tests/omsa-ism-storage-test.sh
+```
+
+上記のIDはR260で検証した構成の例です。実際のDiscovery結果に含まれるIDを使用してください。
+大規模なディスク構成での連続ポーリング性能及び実機再起動後の挙動は今後検証します。
 
 <a id="manual-check"></a>
 

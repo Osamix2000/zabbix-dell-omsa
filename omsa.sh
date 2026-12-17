@@ -74,6 +74,7 @@ HELP
 	${SCRIPT_NAME} --test-omsa
 	${SCRIPT_NAME} --test-ism
 	${SCRIPT_NAME} --test-ism-snmp
+	${SCRIPT_NAME} --test-ism-storage
 	${SCRIPT_NAME} --test-local
 	${SCRIPT_NAME} --test-ipmi
 	${SCRIPT_NAME} --test-perccli
@@ -116,7 +117,7 @@ HELP
 
 補足:
 	OMSAで正常に取得できる場合はOMSAの値を優先します。
-	明示設定済みのiSM経由SNMPは、全体状態・ファン・RAMの取得元としてOMSAの次に使用します。
+	明示設定済みのiSM経由SNMPは、全体状態・ファン・RAM・物理/仮想ディスクの取得元としてOMSAの次に使用します。
 	OMSAが未導入、失敗、非対応、対象項目が空の場合のみ他の方法で取得します。
 	OMSAがCritical/Failed/Degraded等の異常値を返した場合は、その値を採用します。
 	状態値は可能な範囲でOK/Warning/Critical/Unknown/Unsupportedへ正規化します。
@@ -1002,8 +1003,249 @@ function SystemStatus {
 	PrintValue "none" "Unknown"
 }
 
+# ストレージIDをSNMPの行番号と分離する。
+# コントローラーのFQDDを既存のOMSA/perccli数値IDと混同しない。
+function ISMSNMPRAIDController {
+	[[ "$1" =~ ^RAID[.][A-Za-z0-9][A-Za-z0-9_.-]*$ ]]
+}
+
+function ISMSNMPPhysicalRows {
+	local BASE="$ISMSNMP_ROOT.5.1.20.130.4.1"
+	local NAMES FQDDS INDEX NAME FQDD CONTROLLER DISK BAY ID KEY ENCLOSURE RESULT=""
+	local -A BY_INDEX=() SEEN=() FQDD_SEEN=()
+	NAMES="$(ISMSNMPStringRows "$BASE.2")" || return 1
+	FQDDS="$(ISMSNMPStringRows "$BASE.54")" || return 1
+	while IFS=$'\t' read -r INDEX FQDD; do
+		BY_INDEX["$INDEX"]="$FQDD"
+	done <<< "$FQDDS"
+	while IFS=$'\t' read -r INDEX NAME; do
+		FQDD="${BY_INDEX[$INDEX]:-}"
+		[ -n "$FQDD" ] || return 1
+		unset 'BY_INDEX[$INDEX]'
+		CONTROLLER="${FQDD##*:}"
+		DISK="${FQDD%%:*}"
+		ISMSNMPRAIDController "$CONTROLLER" || return 1
+		[[ "$DISK" =~ ^Disk[.](Bay|Direct)[.]([0-9]+)$ ]] || return 1
+		BAY="${BASH_REMATCH[2]}"
+		if [ "$FQDD" != "$DISK:$CONTROLLER" ]; then
+			ENCLOSURE="${FQDD#"$DISK:"}"
+			ENCLOSURE="${ENCLOSURE%":$CONTROLLER"}"
+			[[ "$ENCLOSURE" =~ ^Enclosure[.][A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 1
+		fi
+		[[ "$NAME" =~ [[:space:]]([0-9]+(:[0-9]+){1,2})$ ]] || return 1
+		ID="${BASH_REMATCH[1]}"
+		[ "${ID##*:}" = "$BAY" ] || return 1
+		KEY="$CONTROLLER/$ID"
+		[ -z "${SEEN[$KEY]:-}" ] || return 1
+		SEEN["$KEY"]=1
+		[ -z "${FQDD_SEEN[$FQDD]:-}" ] || return 1
+		FQDD_SEEN["$FQDD"]=1
+		RESULT+="$(printf '%s\t%s\tism-ctrl:%s' "$INDEX" "$ID" "$CONTROLLER")"$'\n'
+	done <<< "$NAMES"
+	# 片方の列にしか存在しない行があれば不完全なDiscoveryとみなす。
+	[ "${#BY_INDEX[@]}" -eq 0 ] || return 1
+	[ -n "$RESULT" ] || return 1
+	printf '%s' "$RESULT"
+}
+
+function ISMSNMPVirtualRows {
+	local BASE="$ISMSNMP_ROOT.5.1.20.140.1.1"
+	local ROWS INDEX FQDD CONTROLLER DISK ID KEY RESULT=""
+	local -A SEEN=()
+	# 仮想ディスクの名称は任意に設定可能なため、FQDDから実IDを取り出す。
+	ROWS="$(ISMSNMPStringRows "$BASE.35")" || return 1
+	while IFS=$'\t' read -r INDEX FQDD; do
+		CONTROLLER="${FQDD##*:}"
+		DISK="${FQDD%%:*}"
+		ISMSNMPRAIDController "$CONTROLLER" || return 1
+		[[ "$DISK" =~ ^Disk[.]Virtual[.]([0-9]+)$ ]] || return 1
+		ID="${BASH_REMATCH[1]}"
+		# 余分なセグメントがある未知の形式は推測で対応付けない。
+		[ "$FQDD" = "$DISK:$CONTROLLER" ] || return 1
+		KEY="$CONTROLLER/$ID"
+		[ -z "${SEEN[$KEY]:-}" ] || return 1
+		SEEN["$KEY"]=1
+		RESULT+="$(printf '%s\t%s\tism-ctrl:%s' "$INDEX" "$ID" "$CONTROLLER")"$'\n'
+	done <<< "$ROWS"
+	[ -n "$RESULT" ] || return 1
+	printf '%s' "$RESULT"
+}
+
+function ISMSNMPStorageDiscovery {
+	local KIND="$1" ROWS INDEX DISK CONTROLLER MACRO RESULT=""
+	case "$KIND" in
+		physical) ROWS="$(ISMSNMPPhysicalRows)" || return 1; MACRO='{#PDISK}' ;;
+		virtual) ROWS="$(ISMSNMPVirtualRows)" || return 1; MACRO='{#VDISK}' ;;
+		*) return 1 ;;
+	esac
+	while IFS=$'\t' read -r INDEX DISK CONTROLLER; do
+		RESULT+="$(printf '\n{\n\"%s\": \"%s\",\n\"{#CONTROLLER}\": \"%s\"\n},' "$MACRO" "$DISK" "$CONTROLLER")"
+	done <<< "$ROWS"
+	[ -n "$RESULT" ] || return 1
+	printf '{\n"data":[%s\n]}\n' "${RESULT%,}"
+}
+
+function ISMSNMPStorageIndex {
+	local KIND="$1" TARGET_DISK="$2" TARGET_CONTROLLER="$3"
+	local ROWS INDEX DISK CONTROLLER
+	case "$KIND" in
+		physical) ROWS="$(ISMSNMPPhysicalRows)" || return 1 ;;
+		virtual) ROWS="$(ISMSNMPVirtualRows)" || return 1 ;;
+		*) return 1 ;;
+	esac
+	while IFS=$'\t' read -r INDEX DISK CONTROLLER; do
+		if [ "$DISK" = "$TARGET_DISK" ] && [ "$CONTROLLER" = "$TARGET_CONTROLLER" ]; then
+			printf '%s\n' "$INDEX"
+			return
+		fi
+	done <<< "$ROWS"
+	return 1
+}
+
+function ISMSNMPPhysicalState {
+	case "$1" in
+		1) echo "Unknown" ;;
+		2) echo "Ready" ;;
+		3) echo "Online" ;;
+		4) echo "Foreign" ;;
+		5) echo "Offline" ;;
+		6) echo "Blocked" ;;
+		7) echo "Failed" ;;
+		8) echo "Non-RAID" ;;
+		9) echo "Removed" ;;
+		10) echo "ReadOnly" ;;
+		*) return 1 ;;
+	esac
+}
+
+function PhysicalDiskStatusISMSNMP {
+	local BASE="$ISMSNMP_ROOT.5.1.20.130.4.1"
+	local INDEX VALUE STATE OPERATION
+	INDEX="$(ISMSNMPStorageIndex physical "$1" "$2")" || return 1
+	case "$3" in
+		status)
+			VALUE="$(ISMSNMPInteger "$BASE.4.$INDEX")" || return 1
+			STATE="$(ISMSNMPPhysicalState "$VALUE")" || return 1
+			# 明示的な異常状態は進行中の操作で上書きしない。
+			if [ "$STATE" = "Online" ] || [ "$STATE" = "Ready" ]; then
+				# R260等の対応機種は操作状態からリビルド・消去・コピーを識別する。
+				OPERATION="$(ISMSNMPInteger "$BASE.50.$INDEX")" || OPERATION=""
+				case "$OPERATION" in
+					2) STATE="Rebuild" ;;
+					3) STATE="Erasing" ;;
+					4) STATE="Copyback" ;;
+					1|"") ;;
+					*) STATE="Unknown" ;;
+				esac
+			fi
+			printf '%s\n' "$STATE"
+			;;
+		pfailure)
+			VALUE="$(ISMSNMPInteger "$BASE.31.$INDEX")" || return 1
+			case "$VALUE" in
+				0) echo "No" ;;
+				1) echo "Yes" ;;
+				*) return 1 ;;
+			esac
+			;;
+		*) return 1 ;;
+	esac
+}
+
+function ISMSNMPVirtualState {
+	case "$1" in
+		1) echo "Unknown" ;;
+		2) echo "OK" ;;
+		3) echo "Critical" ;;
+		4) echo "Warning" ;;
+		*) return 1 ;;
+	esac
+}
+
+function ISMSNMPVirtualLayout {
+	case "$1" in
+		2) echo "RAID-0" ;;
+		3) echo "RAID-1" ;;
+		4) echo "RAID-5" ;;
+		5) echo "RAID-6" ;;
+		6) echo "RAID-10" ;;
+		7) echo "RAID-50" ;;
+		8) echo "RAID-60" ;;
+		9) echo "Concatenated RAID-1" ;;
+		10) echo "Concatenated RAID-5" ;;
+		*) return 1 ;;
+	esac
+}
+
+function VirtualDiskStatusISMSNMP {
+	local BASE="$ISMSNMP_ROOT.5.1.20.140.1.1"
+	local INDEX VALUE STATE HEALTH
+	INDEX="$(ISMSNMPStorageIndex virtual "$1" "$2")" || return 1
+	case "$3" in
+		status)
+			VALUE="$(ISMSNMPInteger "$BASE.4.$INDEX")" || VALUE=""
+			STATE="$(ISMSNMPVirtualState "$VALUE")" || STATE="Unknown"
+			VALUE="$(ISMSNMPInteger "$BASE.20.$INDEX")" || VALUE=""
+			HEALTH="$(ISMSNMPHealth "$VALUE")" || HEALTH="Unknown"
+			# 状態・コンポーネントヘルスのどちらかが異常なら正常値で隠さない。
+			case "$STATE:$HEALTH" in
+				Critical:*|*:Critical) echo "Critical" ;;
+				Warning:*|*:Warning) echo "Warning" ;;
+				OK:OK) echo "OK" ;;
+				*) echo "Unknown" ;;
+			esac
+			;;
+		raid)
+			VALUE="$(ISMSNMPInteger "$BASE.13.$INDEX")" || return 1
+			ISMSNMPVirtualLayout "$VALUE"
+			;;
+		size)
+			VALUE="$(ISMSNMPInteger "$BASE.6.$INDEX")" || return 1
+			[[ "$VALUE" =~ ^[1-9][0-9]*$ ]] || return 1
+			SizeToBytes "$VALUE" MB
+			;;
+		*) return 1 ;;
+	esac
+}
+
+# PERCのコントローラー情報は手動確認用。既存Zabbixキーは変更しない。
+function ISMSNMPControllerName {
+	local OID="$1" OUT VALUE
+	OUT="$(ISMSNMPRun snmpget "$OID")" || return 1
+	[[ "$OUT" == "$OID = STRING: \""*\" ]] || return 1
+	VALUE="${OUT#"$OID = STRING: \""}"
+	VALUE="${VALUE%\"}"
+	local NAME_PATTERN='^[[:alnum:]][[:alnum:]_.:()/ -]*$'
+	[[ "$VALUE" =~ $NAME_PATTERN ]] || return 1
+	printf '%s\n' "$VALUE"
+}
+
+function TestISMSNMPStorage {
+	local BASE="$ISMSNMP_ROOT.5.1.20.130.1.1"
+	local ROWS INDEX FQDD NAME VALUE COMPONENT ROLLUP FOUND=0
+	echo "iSM-SNMP: Storage"
+	if ! ROWS="$(ISMSNMPStringRows "$BASE.78")"; then
+		echo "Controller: Unavailable"
+		echo
+		return
+	fi
+	while IFS=$'\t' read -r INDEX FQDD; do
+		ISMSNMPRAIDController "$FQDD" || continue
+		FOUND=1
+		NAME="$(ISMSNMPControllerName "$BASE.2.$INDEX")" || NAME="Unknown"
+		VALUE="$(ISMSNMPInteger "$BASE.37.$INDEX")" || VALUE=""
+		ROLLUP="$(ISMSNMPHealth "$VALUE")" || ROLLUP="Unknown"
+		VALUE="$(ISMSNMPInteger "$BASE.38.$INDEX")" || VALUE=""
+		COMPONENT="$(ISMSNMPHealth "$VALUE")" || COMPONENT="Unknown"
+		printf 'Controller: %s (%s)\n' "$NAME" "$FQDD"
+		printf '  Rollup: %s\n  Component: %s\n' "$ROLLUP" "$COMPONENT"
+	done <<< "$ROWS"
+	[ "$FOUND" = 1 ] || echo "Controller: Unsupported"
+	echo
+}
+
 function PhysicalDisksDiscoveryOMSA {
-	local CONTROLLERS CONTROLLER DISKS DISK RESULT JSON
+	local CONTROLLERS CONTROLLER DISKS DISK RESULT="" JSON
 	CONTROLLERS="$(OMSARun storage controller | ExtractOmreportFields "ID")" || return 1
 	[ -n "$CONTROLLERS" ] || return 1
 	for CONTROLLER in $CONTROLLERS; do
@@ -1018,7 +1260,7 @@ function PhysicalDisksDiscoveryOMSA {
 }
 
 function PhysicalDisksDiscoveryPerccli {
-	local CONTROLLER OUT RESULT JSON LINE DISK
+	local CONTROLLER OUT RESULT="" JSON LINE DISK
 	for CONTROLLER in $(PerccliControllers); do
 		OUT="$(PerccliRun /c"$CONTROLLER"/eall/sall show)" || continue
 		while IFS= read -r LINE; do
@@ -1035,6 +1277,7 @@ function PhysicalDisksDiscoveryPerccli {
 function PhysicalDisksDiscovery {
 	local OUT
 	OUT="$(PhysicalDisksDiscoveryOMSA)" && { [ "$SOURCE_ONLY" = "1" ] && echo "OMSA" || echo "$OUT"; SetSource "OMSA"; return; }
+	OUT="$(ISMSNMPStorageDiscovery physical)" && { [ "$SOURCE_ONLY" = "1" ] && echo "iSM-SNMP" || echo "$OUT"; SetSource "iSM-SNMP"; return; }
 	OUT="$(PhysicalDisksDiscoveryPerccli)" && { [ "$SOURCE_ONLY" = "1" ] && echo "perccli" || echo "$OUT"; SetSource "perccli"; return; }
 	[ "$SOURCE_ONLY" = "1" ] && echo "none" || EmptyLLD
 }
@@ -1093,13 +1336,19 @@ function PhysicalDiskStatusPerccli {
 
 function PhysicalDiskStatus {
 	local VALUE
+	if [[ "$2" == ism-ctrl:* ]]; then
+		VALUE="$(PhysicalDiskStatusISMSNMP "$1" "$2" "$3")" && [ -n "$VALUE" ] && PrintValue "iSM-SNMP" "$VALUE" && return
+		# iSMのFQDDを別の取得元の数値コントローラーIDに変換しない。
+		PrintValue "none" "Unknown"
+		return
+	fi
 	VALUE="$(PhysicalDiskStatusOMSA "$1" "$2" "$3")" && [ -n "$VALUE" ] && PrintValue "OMSA" "$VALUE" && return
 	VALUE="$(PhysicalDiskStatusPerccli "$1" "$2" "$3")" && [ -n "$VALUE" ] && PrintValue "perccli" "$VALUE" && return
 	PrintValue "none" "Unknown"
 }
 
 function VirtualDiskDiscoveryOMSA {
-	local CONTROLLERS CONTROLLER VDISKS VDISK RESULT JSON
+	local CONTROLLERS CONTROLLER VDISKS VDISK RESULT="" JSON
 	CONTROLLERS="$(OMSARun storage controller | ExtractOmreportFields "ID")" || return 1
 	[ -n "$CONTROLLERS" ] || return 1
 	for CONTROLLER in $CONTROLLERS; do
@@ -1114,7 +1363,7 @@ function VirtualDiskDiscoveryOMSA {
 }
 
 function VirtualDiskDiscoveryPerccli {
-	local CONTROLLER OUT RESULT JSON VDISK
+	local CONTROLLER OUT RESULT="" JSON VDISK
 	for CONTROLLER in $(PerccliControllers); do
 		OUT="$(PerccliRun /c"$CONTROLLER"/vall show)" || continue
 		while IFS= read -r VDISK; do
@@ -1130,6 +1379,7 @@ function VirtualDiskDiscoveryPerccli {
 function VirtualDiskDiscovery {
 	local OUT
 	OUT="$(VirtualDiskDiscoveryOMSA)" && { [ "$SOURCE_ONLY" = "1" ] && echo "OMSA" || echo "$OUT"; SetSource "OMSA"; return; }
+	OUT="$(ISMSNMPStorageDiscovery virtual)" && { [ "$SOURCE_ONLY" = "1" ] && echo "iSM-SNMP" || echo "$OUT"; SetSource "iSM-SNMP"; return; }
 	OUT="$(VirtualDiskDiscoveryPerccli)" && { [ "$SOURCE_ONLY" = "1" ] && echo "perccli" || echo "$OUT"; SetSource "perccli"; return; }
 	[ "$SOURCE_ONLY" = "1" ] && echo "none" || EmptyLLD
 }
@@ -1197,6 +1447,15 @@ function VirtualDiskStatusPerccli {
 
 function VirtualDiskStatus {
 	local VALUE
+	if [[ "$2" == ism-ctrl:* ]]; then
+		VALUE="$(VirtualDiskStatusISMSNMP "$1" "$2" "$3")" && [ -n "$VALUE" ] && PrintValue "iSM-SNMP" "$VALUE" && return
+		if [ "$3" = "size" ]; then
+			PrintNoData "none"
+			return 1
+		fi
+		PrintValue "none" "Unknown"
+		return
+	fi
 	VALUE="$(VirtualDiskStatusOMSA "$1" "$2" "$3")" && [ -n "$VALUE" ] && PrintValue "OMSA" "$VALUE" && return
 	VALUE="$(VirtualDiskStatusPerccli "$1" "$2" "$3")" && [ -n "$VALUE" ] && PrintValue "perccli" "$VALUE" && return
 	if [ "$3" = "size" ]; then
@@ -2397,6 +2656,9 @@ function HandleArgs {
 			;;
 		--test-ism-snmp)
 			TestISMSNMP
+			;;
+		--test-ism-storage)
+			TestISMSNMPStorage
 			;;
 		--test-local)
 			TestLocal
