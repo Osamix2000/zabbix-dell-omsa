@@ -334,7 +334,7 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                             <uuid>83bb990e8695452e9cafdb4b672b5a13</uuid>
                             <name>ファン: {#FAN} ステータス</name>
                             <key>omsa.fanstatus[{#FAN},status]</key>
-                            <delay>5m</delay>
+                            <delay>1800s</delay>
                             <history>90d</history>
                             <value_type>TEXT</value_type>
                             <trends>0</trends>
@@ -347,13 +347,12 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                             <trigger_prototypes>
                                 <trigger_prototype>
                                     <uuid>0c6af199c90d41af9ab940963e5ce15f</uuid>
-                                    <expression>count(/Template OMSA/omsa.fanstatus[{#FAN},status],#2)=2 and count(/Template OMSA/omsa.fanstatus[{#FAN},status],#2,&quot;iregexp&quot;,&quot;^Ok$&quot;)=0</expression>
+                                    <expression>find(/Template OMSA/omsa.fanstatus[{#FAN},status],#1,&quot;iregexp&quot;,&quot;Ok&quot;)=0</expression>
                                     <name>ファン {#FAN} 要確認</name>
                                     <priority>WARNING</priority>
                                     <description>該当するファンを確認してください。
 故障によって動作していないか、元から付いていない可能性があります。
-温度が高くない場合は無視してOKです。
-直近2回連続で正常値以外を取得した場合に障害と判定します (取得間隔: 5分)。正常値を取得すれば自動復旧します。</description>
+温度が高くない場合は無視してOKです。</description>
                                     <manual_close>YES</manual_close>
                                 </trigger_prototype>
                             </trigger_prototypes>
@@ -373,7 +372,7 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                             <uuid>19da8584b60042ac812efc6397b64d7c</uuid>
                             <name>物理ディスク: {#PDISK}の予測故障ステータス</name>
                             <key>omsa.pdstatus[{#PDISK},{#CONTROLLER},pfailure]</key>
-                            <delay>5m</delay>
+                            <delay>1800s</delay>
                             <history>90d</history>
                             <value_type>TEXT</value_type>
                             <trends>0</trends>
@@ -386,12 +385,11 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                             <trigger_prototypes>
                                 <trigger_prototype>
                                     <uuid>619bc42d3cd54193b81846128368bad4</uuid>
-                                    <expression>count(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},pfailure],#2)=2 and count(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},pfailure],#2,&quot;iregexp&quot;,&quot;^No$&quot;)=0</expression>
+                                    <expression>find(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},pfailure],#1,&quot;iregexp&quot;,&quot;No&quot;)=0</expression>
                                     <name>物理ディスク: {#PDISK}の予測故障</name>
                                     <priority>AVERAGE</priority>
                                     <description>ディスクの状態がよろしくないかもしれません。
-smartctlやOMSA等で確認し、故障する前に交換を検討してください。
-直近2回連続で正常値以外を取得した場合に障害と判定します (取得間隔: 5分)。正常値を取得すれば自動復旧します。</description>
+smartctlやOMSA等で確認し、故障する前に交換を検討してください。</description>
                                     <manual_close>YES</manual_close>
                                 </trigger_prototype>
                             </trigger_prototypes>
@@ -400,7 +398,7 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <uuid>20698060d1a04c658511ba6004d7d986</uuid>
                             <name>物理ディスク: {#PDISK}のステータス</name>
                             <key>omsa.pdstatus[{#PDISK},{#CONTROLLER},status]</key>
-                            <delay>5m</delay>
+                            <delay>1800s</delay>
                             <history>90d</history>
                             <value_type>TEXT</value_type>
                             <trends>0</trends>
@@ -414,12 +412,11 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <trigger_prototypes>
                                 <trigger_prototype>
                                     <uuid>9f5aad22e6554cda94b59af375bc133c</uuid>
-                                    <expression>count(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},status],#2)=2 and count(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},status],#2,&quot;iregexp&quot;,&quot;^(Online|Ready)$&quot;)=0</expression>
+                                    <expression>find(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},status],#1,&quot;iregexp&quot;,&quot;Online|Ready&quot;)=0</expression>
                                     <name>物理ディスク: {#PDISK}が故障しました</name>
                                     <priority>HIGH</priority>
                                     <description>smartctlまたはOMSAでディスクの状態を確認してください。
-実際に故障していた場合は、ディスクを購入し交換して冗長性を保つようにしてください。
-直近2回連続で正常値以外を取得した場合に障害と判定します (取得間隔: 5分)。正常値を取得すれば自動復旧します。</description>
+実際に故障していた場合は、ディスクを購入し交換して冗長性を保つようにしてください。</description>
                                     <manual_close>YES</manual_close>
                                 </trigger_prototype>
                             </trigger_prototypes>
@@ -439,7 +436,7 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <uuid>3a747710b3d54e97a8fd8dd2355cad62</uuid>
                             <name>PSU: {#PSU}のステータス</name>
                             <key>omsa.psustatus[{#PSU}]</key>
-                            <delay>5m</delay>
+                            <delay>1800s</delay>
                             <history>90d</history>
                             <value_type>TEXT</value_type>
                             <trends>0</trends>
@@ -452,12 +449,11 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <trigger_prototypes>
                                 <trigger_prototype>
                                     <uuid>1643d9f260f742549c001c3da6dad645</uuid>
-                                    <expression>count(/Template OMSA/omsa.psustatus[{#PSU}],#2)=2 and count(/Template OMSA/omsa.psustatus[{#PSU}],#2,&quot;iregexp&quot;,&quot;^Ok$&quot;)=0</expression>
+                                    <expression>find(/Template OMSA/omsa.psustatus[{#PSU}],#1,&quot;iregexp&quot;,&quot;Ok&quot;)=0</expression>
                                     <name>PSU: {#PSU}が未使用または故障しています</name>
                                     <priority>WARNING</priority>
                                     <description>電源ケーブルを繋いでいない場合は無視してください。
-2本電源ケーブルを接続しているのにも関わらず通知が来る場合は、片方電源ユニットが故障している可能性があります。
-直近2回連続で正常値以外を取得した場合に障害と判定します (取得間隔: 5分)。正常値を取得すれば自動復旧します。</description>
+2本電源ケーブルを接続しているのにも関わらず通知が来る場合は、片方電源ユニットが故障している可能性があります。</description>
                                     <manual_close>YES</manual_close>
                                 </trigger_prototype>
                             </trigger_prototypes>
@@ -498,7 +494,7 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <uuid>b3dd131d207c4fcea03072b3948e31dc</uuid>
                             <name>メモリステータス: {#RAM}</name>
                             <key>omsa.ramstatus[{#RAM}]</key>
-                            <delay>5m</delay>
+                            <delay>1800s</delay>
                             <history>90d</history>
                             <value_type>TEXT</value_type>
                             <trends>0</trends>
@@ -511,10 +507,9 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <trigger_prototypes>
                                 <trigger_prototype>
                                     <uuid>1ec5f4030ce5488fab45d1fcddccd2d7</uuid>
-                                    <expression>count(/Template OMSA/omsa.ramstatus[{#RAM}],#2)=2 and count(/Template OMSA/omsa.ramstatus[{#RAM}],#2,&quot;iregexp&quot;,&quot;^Ok$&quot;)=0</expression>
+                                    <expression>find(/Template OMSA/omsa.ramstatus[{#RAM}],#1,&quot;iregexp&quot;,&quot;Ok&quot;)=0</expression>
                                     <name>メモリ: {#RAM}が正常では無い可能性があります</name>
                                     <priority>AVERAGE</priority>
-                                    <description>直近2回連続で正常値以外を取得した場合に障害と判定します (取得間隔: 5分)。正常値を取得すれば自動復旧します。</description>
                                 </trigger_prototype>
                             </trigger_prototypes>
                         </item_prototype>
@@ -586,7 +581,7 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <uuid>dd7d49e2fce74c0699772594b375649c</uuid>
                             <name>仮想ディスク: {#VDISK}ステータス</name>
                             <key>omsa.vdstatus[{#VDISK},{#CONTROLLER},status]</key>
-                            <delay>5m</delay>
+                            <delay>1800s</delay>
                             <history>90d</history>
                             <value_type>TEXT</value_type>
                             <trends>0</trends>
@@ -599,12 +594,11 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <trigger_prototypes>
                                 <trigger_prototype>
                                     <uuid>83e20028bcf04acdbafa557d81efc21c</uuid>
-                                    <expression>count(/Template OMSA/omsa.vdstatus[{#VDISK},{#CONTROLLER},status],#2)=2 and count(/Template OMSA/omsa.vdstatus[{#VDISK},{#CONTROLLER},status],#2,&quot;iregexp&quot;,&quot;^Ok$&quot;)=0</expression>
+                                    <expression>find(/Template OMSA/omsa.vdstatus[{#VDISK},{#CONTROLLER},status],#1,&quot;iregexp&quot;,&quot;Ok&quot;)=0</expression>
                                     <name>仮想ディスク: {#VDISK}を確認してください</name>
                                     <priority>AVERAGE</priority>
                                     <description>ストレージの破損でRAIDが崩壊した可能性があります。
-もし誤検知である場合は手動でクローズしてください。
-直近2回連続で正常値以外を取得した場合に障害と判定します (取得間隔: 5分)。正常値を取得すれば自動復旧します。</description>
+もし誤検知である場合は手動でクローズしてください。</description>
                                     <manual_close>YES</manual_close>
                                 </trigger_prototype>
                             </trigger_prototypes>
