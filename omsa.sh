@@ -34,16 +34,22 @@ OMSA_TIMEOUT="${OMSA_TIMEOUT:-12}"
 IPMI_TIMEOUT="${IPMI_TIMEOUT:-12}"
 # Zabbixから同時に複数アイテムが実行されるとipmitoolが詰まりやすいため、既定では長めにキャッシュします。
 IPMI_CACHE_TTL="${IPMI_CACHE_TTL:-240}"
-IPMI_SENSOR_CACHE_LOCK="${IPMI_SENSOR_CACHE_LOCK:-/tmp/dell_hw_monitor_ipmi_sensor_${SCRIPT_UID}.lock}"
+# キャッシュは実行UID専用のディレクトリに置き、共用領域の固定ファイルを使用しない。
+if [ "$SCRIPT_UID" = "0" ]; then
+	CACHE_DIR="/run/dell_hw_monitor"
+else
+	CACHE_DIR="/tmp/dell_hw_monitor_${SCRIPT_UID}"
+fi
+IPMI_SENSOR_CACHE_LOCK="${IPMI_SENSOR_CACHE_LOCK:-${CACHE_DIR}/ipmi_sensor.lock}"
 PERCCLI_TIMEOUT="${PERCCLI_TIMEOUT:-12}"
-IPMI_SENSOR_CACHE="${IPMI_SENSOR_CACHE:-/tmp/dell_hw_monitor_ipmi_sensor_${SCRIPT_UID}.cache}"
+IPMI_SENSOR_CACHE="${IPMI_SENSOR_CACHE:-${CACHE_DIR}/ipmi_sensor.cache}"
 # OMSAのBMC/iDRAC情報は初回取得が不安定な場合があるため、短時間キャッシュします。
 OMSA_BMC_CACHE_TTL="${OMSA_BMC_CACHE_TTL:-240}"
-OMSA_BMC_CACHE="${OMSA_BMC_CACHE:-/tmp/dell_hw_monitor_omsa_bmc_${SCRIPT_UID}.cache}"
-OMSA_BMC_CACHE_LOCK="${OMSA_BMC_CACHE_LOCK:-/tmp/dell_hw_monitor_omsa_bmc_${SCRIPT_UID}.lock}"
+OMSA_BMC_CACHE="${OMSA_BMC_CACHE:-${CACHE_DIR}/omsa_bmc.cache}"
+OMSA_BMC_CACHE_LOCK="${OMSA_BMC_CACHE_LOCK:-${CACHE_DIR}/omsa_bmc.lock}"
 # system summaryにのみ存在するiDRAC IPv4関連情報の短時間キャッシュ。
 # 全体のsystem summaryではなくRemote Access Controller節のみを保存する。
-OMSA_BMC_SUMMARY_CACHE="${OMSA_BMC_SUMMARY_CACHE:-/tmp/dell_hw_monitor_omsa_summary_${SCRIPT_UID}.cache}"
+OMSA_BMC_SUMMARY_CACHE="${OMSA_BMC_SUMMARY_CACHE:-${CACHE_DIR}/omsa_summary.cache}"
 # 温度センサーが取得不可の場合に返す値です。ZabbixのNumeric(float)向けに文字列ではなく数値を返します。
 TEMP_UNSUPPORTED_VALUE="${TEMP_UNSUPPORTED_VALUE:--273}"
 # ZabbixのunitsがBの場合、表示は1024換算になるため、既定では表示合わせで1024換算にします。
@@ -323,33 +329,101 @@ function IPMIRun {
 	RunWithTimeoutValue "$IPMI_TIMEOUT" ipmitool -I open "$@" 2>&1
 }
 
-function CacheIsFresh {
-	local FILE="$1"
-	local TTL="$2"
-	local NOW MTIME AGE
-	[ -s "$FILE" ] || return 1
-	NOW="$(date +%s)"
-	MTIME="$(stat -c %Y "$FILE" 2>/dev/null)" || return 1
-	AGE=$((NOW - MTIME))
-	[ "$AGE" -le "$TTL" ]
+# キャッシュの親ディレクトリは実行UIDが所有する0700の実ディレクトリに限定する。
+# 明示指定のキャッシュパスも、他ユーザーが差し替えられる親ディレクトリは拒否する。
+function CacheParentSafe {
+	local FILE="$1" DIR CURRENT INFO OWNER MODE
+	DIR="$(dirname -- "$FILE")" || return 1
+	[[ "$DIR" == /* ]] || return 1
+	if [ "$DIR" = "$CACHE_DIR" ]; then
+		mkdir -m 700 -- "$DIR" 2>/dev/null || true
+	fi
+	[ -d "$DIR" ] && [ ! -L "$DIR" ] || return 1
+	[ "$(stat -c '%u:%a' -- "$DIR" 2>/dev/null)" = "$SCRIPT_UID:700" ] || return 1
+	[ "$(readlink -f -- "$DIR" 2>/dev/null)" = "$DIR" ] || return 1
+	CURRENT="$(dirname -- "$DIR")"
+	while [ "$CURRENT" != "/" ]; do
+		INFO="$(stat -c '%u:%a' -- "$CURRENT" 2>/dev/null)" || return 1
+		OWNER="${INFO%:*}"
+		MODE="${INFO#*:}"
+		[[ "$MODE" =~ ^[0-7]{3,4}$ ]] || return 1
+		[[ "$OWNER" == 0 || "$OWNER" == "$SCRIPT_UID" ]] || return 1
+		# /tmpと/var/tmpのroot所有stickyディレクトリだけは例外とする。
+		if [[ "$CURRENT" == "/tmp" || "$CURRENT" == "/var/tmp" ]] && [ "$INFO" = "0:1777" ]; then
+			:
+		elif (( (8#$MODE & 022) != 0 )); then
+			return 1
+		fi
+		CURRENT="$(dirname -- "$CURRENT")"
+	done
+	return 0
 }
 
+function CacheFileTrusted {
+	local FILE="$1" INFO
+	[ -f "$FILE" ] && [ ! -L "$FILE" ] || return 1
+	INFO="$(stat -c '%u:%a:%h' -- "$FILE" 2>/dev/null)" || return 1
+	case "$INFO" in
+		"$SCRIPT_UID:600:1"|"$SCRIPT_UID:400:1") return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+function CacheFileSafe {
+	CacheFileTrusted "$1" && [ -s "$1" ]
+}
+
+function CacheIsFresh {
+	local FILE="$1" TTL="$2" NOW MTIME AGE
+	CacheFileSafe "$FILE" || return 1
+	[[ "$TTL" =~ ^[0-9]+$ ]] || return 1
+	NOW="$(date +%s)"
+	MTIME="$(stat -c %Y -- "$FILE" 2>/dev/null)" || return 1
+	AGE=$((NOW - MTIME))
+	[ "$AGE" -ge 0 ] && [ "$AGE" -le "$TTL" ]
+}
+
+# mktempで作成した0600ファイルを同じディレクトリ内で置換する。
+function CacheStore {
+	local FILE="$1" VALUE="$2" TMPFILE
+	CacheParentSafe "$FILE" || return 1
+	if [ -e "$FILE" ] || [ -L "$FILE" ]; then
+		CacheFileTrusted "$FILE" || return 1
+	fi
+	TMPFILE="$(mktemp "${FILE}.XXXXXXXX" 2>/dev/null)" || return 1
+	if printf '%s\n' "$VALUE" > "$TMPFILE" && mv -fT -- "$TMPFILE" "$FILE" 2>/dev/null; then
+		return 0
+	fi
+	rm -f -- "$TMPFILE"
+	return 1
+}
+
+function CacheLockSafe {
+	local LOCK="$1"
+	[ -d "$LOCK" ] && [ ! -L "$LOCK" ] || return 1
+	[ "$(stat -c '%u:%a' -- "$LOCK" 2>/dev/null)" = "$SCRIPT_UID:700" ]
+}
 
 function RemoveStaleIPMILock {
-	local LOCK="$1"
-	local LIMIT="${2:-30}"
-	local NOW MTIME AGE
-	[ -d "$LOCK" ] || return 0
+	local LOCK="$1" LIMIT="${2:-30}" NOW MTIME AGE
+	CacheLockSafe "$LOCK" || return 0
 	NOW="$(date +%s)"
-	MTIME="$(stat -c %Y "$LOCK" 2>/dev/null)" || return 0
+	MTIME="$(stat -c %Y -- "$LOCK" 2>/dev/null)" || return 0
 	AGE=$((NOW - MTIME))
 	if [ "$AGE" -gt "$LIMIT" ]; then
-		rmdir "$LOCK" 2>/dev/null || true
+		rmdir -- "$LOCK" 2>/dev/null || true
 	fi
 }
 
 function IPMISensorOutput {
-	local OUT OUT_REMOTE OUT_BMC WAIT_COUNT TMPFILE
+	local OUT WAIT_COUNT
+	# 安全なキャッシュ領域を準備できない環境では直接取得を継続する。
+	if ! CacheParentSafe "$IPMI_SENSOR_CACHE" || ! CacheParentSafe "$IPMI_SENSOR_CACHE_LOCK"; then
+		OUT="$(IPMIRun sensor)" || return 1
+		[ -n "$OUT" ] || return 1
+		printf '%s\n' "$OUT"
+		return
+	fi
 
 	# 新しいキャッシュがあれば即返す
 	if CacheIsFresh "$IPMI_SENSOR_CACHE" "$IPMI_CACHE_TTL"; then
@@ -360,20 +434,16 @@ function IPMISensorOutput {
 	RemoveStaleIPMILock "$IPMI_SENSOR_CACHE_LOCK" 30
 
 	# 複数アイテム同時実行時にipmitoolを多重起動しないように簡易ロックする
-	if mkdir "$IPMI_SENSOR_CACHE_LOCK" 2>/dev/null; then
-		OUT="$(IPMIRun sensor)"
-		if [ $? -ne 0 ] || [ -z "$OUT" ]; then
+	if mkdir -m 700 -- "$IPMI_SENSOR_CACHE_LOCK" 2>/dev/null; then
+		if ! OUT="$(IPMIRun sensor)" || [ -z "$OUT" ]; then
 			rmdir "$IPMI_SENSOR_CACHE_LOCK" 2>/dev/null || true
-			if [ -s "$IPMI_SENSOR_CACHE" ]; then
+			if CacheFileSafe "$IPMI_SENSOR_CACHE"; then
 				cat "$IPMI_SENSOR_CACHE"
 				return 0
 			fi
 			return 1
 		fi
-		TMPFILE="${IPMI_SENSOR_CACHE}.$$"
-		printf '%s
-' "$OUT" > "$TMPFILE" 2>/dev/null && mv -f "$TMPFILE" "$IPMI_SENSOR_CACHE" 2>/dev/null || rm -f "$TMPFILE" 2>/dev/null || true
-		chmod 644 "$IPMI_SENSOR_CACHE" 2>/dev/null || true
+		CacheStore "$IPMI_SENSOR_CACHE" "$OUT" || true
 		rmdir "$IPMI_SENSOR_CACHE_LOCK" 2>/dev/null || true
 		printf '%s
 ' "$OUT"
@@ -394,43 +464,44 @@ function IPMISensorOutput {
 	# キャッシュが無い場合だけ最後に直接取得を試す
 	OUT="$(IPMIRun sensor)" || return 1
 	[ -n "$OUT" ] || return 1
-	TMPFILE="${IPMI_SENSOR_CACHE}.$$"
-	printf '%s
-' "$OUT" > "$TMPFILE" 2>/dev/null && mv -f "$TMPFILE" "$IPMI_SENSOR_CACHE" 2>/dev/null || rm -f "$TMPFILE" 2>/dev/null || true
-	chmod 644 "$IPMI_SENSOR_CACHE" 2>/dev/null || true
+	CacheStore "$IPMI_SENSOR_CACHE" "$OUT" || true
 	printf '%s
 ' "$OUT"
 }
-function OMSABmcOutput {
-	local OUT WAIT_COUNT TMPFILE
-
-	# BMC/iDRAC情報はZabbixの複数アイテムから同時に呼ばれやすく、初回に空やタイムアウトになる場合があるためキャッシュする
-	if CacheIsFresh "$OMSA_BMC_CACHE" "$OMSA_BMC_CACHE_TTL"; then
-		cat "$OMSA_BMC_CACHE"
-		return 0
-	fi
-
-	RemoveStaleIPMILock "$OMSA_BMC_CACHE_LOCK" 30
-
-	if mkdir "$OMSA_BMC_CACHE_LOCK" 2>/dev/null; then
-		# 新しいOMSAのremoteaccessと旧来のbmcで取得できる項目が異なるため、利用可能なら両方を結合します。
+function QueryOMSABmc {
+	local OUT OUT_REMOTE OUT_BMC
+	OUT_REMOTE="$(OMSARun chassis remoteaccess 2>/dev/null)" || true
+	OUT_BMC="$(OMSARun chassis bmc 2>/dev/null)" || true
+	OUT="${OUT_REMOTE}"
+	[ -n "$OUT_BMC" ] && OUT="${OUT}${OUT:+$'\n'}${OUT_BMC}"
+	if [ -z "$OUT" ]; then
+		sleep 1
 		OUT_REMOTE="$(OMSARun chassis remoteaccess 2>/dev/null)" || true
 		OUT_BMC="$(OMSARun chassis bmc 2>/dev/null)" || true
 		OUT="${OUT_REMOTE}"
 		[ -n "$OUT_BMC" ] && OUT="${OUT}${OUT:+$'\n'}${OUT_BMC}"
-		if [ -z "$OUT" ]; then
-			sleep 1
-			OUT_REMOTE="$(OMSARun chassis remoteaccess 2>/dev/null)" || true
-			OUT_BMC="$(OMSARun chassis bmc 2>/dev/null)" || true
-			OUT="${OUT_REMOTE}"
-			[ -n "$OUT_BMC" ] && OUT="${OUT}${OUT:+$'\n'}${OUT_BMC}"
-		fi
+	fi
+	[ -n "$OUT" ] || return 1
+	printf '%s\n' "$OUT"
+}
+
+function OMSABmcOutput {
+	local OUT WAIT_COUNT
+	if ! CacheParentSafe "$OMSA_BMC_CACHE" || ! CacheParentSafe "$OMSA_BMC_CACHE_LOCK"; then
+		QueryOMSABmc
+		return
+	fi
+	# BMC/iDRAC情報はZabbixの複数アイテムから同時に呼ばれやすいためキャッシュする。
+	if CacheIsFresh "$OMSA_BMC_CACHE" "$OMSA_BMC_CACHE_TTL"; then
+		cat "$OMSA_BMC_CACHE"
+		return 0
+	fi
+	RemoveStaleIPMILock "$OMSA_BMC_CACHE_LOCK" 30
+	if mkdir -m 700 -- "$OMSA_BMC_CACHE_LOCK" 2>/dev/null; then
+		OUT="$(QueryOMSABmc)" || OUT=""
 
 		if [ -n "$OUT" ]; then
-			TMPFILE="${OMSA_BMC_CACHE}.$$"
-			printf '%s
-' "$OUT" > "$TMPFILE" 2>/dev/null && mv -f "$TMPFILE" "$OMSA_BMC_CACHE" 2>/dev/null || rm -f "$TMPFILE" 2>/dev/null || true
-			chmod 644 "$OMSA_BMC_CACHE" 2>/dev/null || true
+			CacheStore "$OMSA_BMC_CACHE" "$OUT" || true
 			rmdir "$OMSA_BMC_CACHE_LOCK" 2>/dev/null || true
 			printf '%s
 ' "$OUT"
@@ -439,7 +510,7 @@ function OMSABmcOutput {
 
 		rmdir "$OMSA_BMC_CACHE_LOCK" 2>/dev/null || true
 		# 取得に失敗しても古いキャッシュがあれば、初回Unsupported化を避けるため利用する
-		if [ -s "$OMSA_BMC_CACHE" ]; then
+		if CacheFileSafe "$OMSA_BMC_CACHE"; then
 			cat "$OMSA_BMC_CACHE"
 			return 0
 		fi
@@ -456,7 +527,7 @@ function OMSABmcOutput {
 		WAIT_COUNT=$((WAIT_COUNT + 1))
 	done
 
-	if [ -s "$OMSA_BMC_CACHE" ]; then
+	if CacheFileSafe "$OMSA_BMC_CACHE"; then
 		cat "$OMSA_BMC_CACHE"
 		return 0
 	fi
@@ -543,9 +614,12 @@ function ExtractBmcIPv4Field {
 # system summaryのRemote Access Controller節だけを取得して短時間キャッシュする。
 # 機器の通常のNIC情報をiDRAC管理IPと取り違えないために節を限定する。
 function OMSABmcSummaryOutput {
-	local OUT SECTION TMPFILE
-
-	if CacheIsFresh "$OMSA_BMC_SUMMARY_CACHE" "$OMSA_BMC_CACHE_TTL"; then
+	local OUT SECTION
+	local CACHE_OK=0
+	if CacheParentSafe "$OMSA_BMC_SUMMARY_CACHE"; then
+		CACHE_OK=1
+	fi
+	if [ "$CACHE_OK" = 1 ] && CacheIsFresh "$OMSA_BMC_SUMMARY_CACHE" "$OMSA_BMC_CACHE_TTL"; then
 		cat "$OMSA_BMC_SUMMARY_CACHE"
 		return 0
 	fi
@@ -558,13 +632,8 @@ function OMSABmcSummaryOutput {
 	')"
 	[ -n "$SECTION" ] || return 1
 
-	TMPFILE="$(mktemp "${OMSA_BMC_SUMMARY_CACHE}.XXXXXXXX" 2>/dev/null)" || TMPFILE=""
-	if [ -n "$TMPFILE" ]; then
-		if printf '%s\n' "$SECTION" > "$TMPFILE"; then
-			mv -f "$TMPFILE" "$OMSA_BMC_SUMMARY_CACHE" 2>/dev/null || rm -f "$TMPFILE"
-		else
-			rm -f "$TMPFILE"
-		fi
+	if [ "$CACHE_OK" = 1 ]; then
+		CacheStore "$OMSA_BMC_SUMMARY_CACHE" "$SECTION" || true
 	fi
 	printf '%s\n' "$SECTION"
 }
@@ -698,25 +767,80 @@ function DmiGet {
 	RunWithTimeout dmidecode -s "$KEY" 2>/dev/null | head -1 | Trim
 }
 
+# 内容の読み取りは上限付き。認証情報は引数やログに出さない。
+function ReadRedfishConfig {
+	local RAW LC_ALL=C
+	[ -f "$REDFISH_CONFIG" ] && [ ! -L "$REDFISH_CONFIG" ] || return 1
+	RAW="$(RunWithTimeoutValue 3 head -c 16385 -- "$REDFISH_CONFIG" 2>/dev/null)" || return 1
+	[ -n "$RAW" ] && [ "${#RAW}" -le 16384 ] || return 1
+	printf '%s\n' "$RAW"
+}
+
 function LoadRedfishBaseFromConfig {
-	local CONF_BASE
-	[ -f "$REDFISH_CONFIG" ] || return 0
+	local RAW CONF_BASE
 	[ -n "$REDFISH_BASE_ENV" ] && return 0
-	CONF_BASE="$(sed -n 's/^#[[:space:]]*REDFISH_BASE=["'"'"']\{0,1\}\([^"'"'"'[:space:]]*\).*/\1/p' "$REDFISH_CONFIG" | head -1)"
+	if [ "$#" -gt 0 ]; then
+		RAW="$1"
+	else
+		RAW="$(ReadRedfishConfig)" || return 0
+	fi
+	CONF_BASE="$(printf '%s\n' "$RAW" | sed -n 's/^#[[:space:]]*REDFISH_BASE=["'"'"']\{0,1\}\([^"'"'"'[:space:]]*\).*/\1/p' | head -1)"
 	[ -n "$CONF_BASE" ] && REDFISH_BASE="$CONF_BASE"
+	return 0
+}
+
+# curl設定に任意の命令を渡さない。監視用に許容するオプションのみ再構成する。
+# 標準設定 (user/timeout/insecure/silent/show-error) に加え、基本的な認証・除外設定を許容。
+function FilterRedfishConfig {
+	LC_ALL=C awk '
+		function safevalue(v) {
+			return v ~ /^"([^"\\]|\\["\\tnrv])*"$/ || v ~ /^[^[:space:]"\\]+$/
+		}
+		{
+			line=$0
+			sub(/\r$/, "", line)
+			if (line ~ /[\001-\010\013-\037\177]/) exit 1
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+			if (line == "" || line ~ /^#/) next
+			sub(/^--/, "", line)
+			if (line ~ /^(insecure|silent|show-error|fail|basic|digest|anyauth)$/) {
+				print line
+				next
+			}
+			if (!match(line, /^(user|noproxy|cacert|capath|connect-timeout|max-time)([[:space:]]*[:=][[:space:]]*|[[:space:]]+)/)) exit 1
+			key=substr(line, 1, RLENGTH)
+			sub(/[[:space:]:=].*$/, "", key)
+			value=substr(line, RLENGTH+1)
+			if (key == "connect-timeout" || key == "max-time") {
+				if (value !~ /^[0-9]+([.][0-9]+)?$/) exit 1
+			} else if (!safevalue(value)) exit 1
+			print key " = " value
+		}
+	'
+}
+
+function RedfishBaseSafe {
+	local PATTERN='^https?://[^[:space:]?#@]+$'
+	[[ "$1" =~ $PATTERN ]]
 }
 
 function RedfishAvailable {
-	[ -f "$REDFISH_CONFIG" ] || return 1
+	[ -f "$REDFISH_CONFIG" ] && [ ! -L "$REDFISH_CONFIG" ] || return 1
 	IsCommand curl || return 1
 	return 0
 }
 
 function RedfishGet {
-	local URI="$1"
+	local URI="$1" RAW CONF
 	RedfishAvailable || return 127
-	LoadRedfishBaseFromConfig
-	curl --config "$REDFISH_CONFIG" "${REDFISH_BASE}${URI}" 2>/dev/null
+	RAW="$(ReadRedfishConfig)" || { DebugLog "Redfish設定ファイルを安全に読み取れません。"; return 1; }
+	LoadRedfishBaseFromConfig "$RAW"
+	RedfishBaseSafe "$REDFISH_BASE" || { DebugLog "Redfish接続先がHTTP(S)のURLではありません。"; return 1; }
+	[[ "$URI" == /redfish/* ]] || return 1
+	CONF="$(printf '%s\n' "$RAW" | FilterRedfishConfig)" || { DebugLog "Redfish設定に未対応のオプションまたは不正な書式があります。"; return 1; }
+	# 検証済みの設定だけを標準入力から渡す。curlrcの暗黙の読み込み・URL展開は禁止する。
+	# curl設定側のタイムアウトが0でも、全体のタイムアウトは維持する。
+	printf '%s\n' "$CONF" | RunWithTimeout curl -q --config - --proto '=http,https' --globoff --request GET --fail --url "${REDFISH_BASE%/}$URI" 2>/dev/null
 }
 
 function JsonStringValue {
@@ -2596,8 +2720,28 @@ EOF
 	esac
 }
 
+# 監視アカウントによるsudo経由の管理操作は拒否する。
+# sudoersや実行ファイルの所有権を置き換えるものではない。
+function AdminOperationAllowed {
+	local ZABBIX_UID
+	[ "$SCRIPT_UID" = 0 ] || return 0
+	if [ "${SUDO_USER:-}" = "zabbix" ]; then
+		printf '%s\n\n' 'Zabbix経由の管理操作は許可されていません。rootで直接実行してください。' >&2
+		return 1
+	fi
+	if [ -n "${SUDO_UID:-}" ] && [ "$SUDO_UID" != 0 ]; then
+		ZABBIX_UID="$(id -u zabbix 2>/dev/null)" || ZABBIX_UID=""
+		if [ -n "$ZABBIX_UID" ] && [ "$SUDO_UID" = "$ZABBIX_UID" ]; then
+			printf '%s\n\n' 'Zabbix経由の管理操作は許可されていません。rootで直接実行してください。' >&2
+			return 1
+		fi
+	fi
+	return 0
+}
+
 function InstallPackages {
 	local FAMILY TOOL
+	AdminOperationAllowed || return 1
 	if [ "${EUID:-$(id -u)}" -ne 0 ]; then
 		echo "パッケージをインストールするため、rootユーザーで実行してください。" >&2
 		return 1
@@ -2630,9 +2774,9 @@ function CurlConfigEscape {
 }
 
 function CreateRedfishConfig {
-	local CONF DIR DEFAULT_BASE INPUT_BASE USERNAME PASSWORD ESC_USER ESC_PASS ANSWER OWNER_ARGS
+	local CONF DEFAULT_BASE INPUT_BASE USERNAME PASSWORD ESC_USER ESC_PASS ANSWER
+	AdminOperationAllowed || return 1
 	CONF="$REDFISH_CONFIG"
-	DIR="$(dirname "$CONF")"
 	LoadRedfishBaseFromConfig
 	DEFAULT_BASE="$REDFISH_BASE"
 
@@ -2652,6 +2796,10 @@ function CreateRedfishConfig {
 	printf 'Redfish接続先 [%s]: ' "$DEFAULT_BASE" >&2
 	read -r INPUT_BASE
 	[ -n "$INPUT_BASE" ] && REDFISH_BASE="$INPUT_BASE"
+	if ! RedfishBaseSafe "$REDFISH_BASE"; then
+		printf '%s\n\n' 'Redfish接続先はHTTP(S)のURLを指定してください。' >&2
+		return 1
+	fi
 
 	printf 'Redfishユーザー名: ' >&2
 	read -r USERNAME
@@ -2668,16 +2816,25 @@ function CreateRedfishConfig {
 	ESC_USER="$(printf '%s' "$USERNAME" | CurlConfigEscape)"
 	ESC_PASS="$(printf '%s' "$PASSWORD" | CurlConfigEscape)"
 
-	if [ "${EUID:-$(id -u)}" -eq 0 ] && id zabbix >/dev/null 2>&1; then
-		install -o zabbix -g zabbix -m 700 -d "$DIR"
-		OWNER_ARGS="zabbix:zabbix"
-	else
-		mkdir -p "$DIR"
-		chmod 700 "$DIR"
-		OWNER_ARGS=""
+	local WRITER
+	WRITER='
+		set -e
+		umask 077
+		CONF="$1"
+		DIR="$(dirname -- "$CONF")"
+		mkdir -p -- "$DIR"
+		TMPFILE="$(mktemp "$DIR/.dell-redfish.XXXXXXXX")"
+		trap "rm -f -- \"\$TMPFILE\"" EXIT
+		cat > "$TMPFILE"
+		mv -fT -- "$TMPFILE" "$CONF"
+	'
+	# rootはzabbixの書き込み可能なホームへ直接ファイルを作成・chownしない。
+	# 独自のroot管理パスは、実行ユーザーのまま作成する。
+	local -a WRITE_CMD=(bash -c "$WRITER" _ "$CONF")
+	if [ "$SCRIPT_UID" = 0 ] && [[ "$CONF" == /home/zabbix/* ]] && id zabbix >/dev/null 2>&1; then
+		WRITE_CMD=(runuser -u zabbix -- "${WRITE_CMD[@]}")
 	fi
-
-	cat > "$CONF" <<EOF
+	if ! "${WRITE_CMD[@]}" <<EOF
 # REDFISH_BASE="${REDFISH_BASE}"
 # 上記の接続先はこのスクリプトが読み込みます。
 # curl自体はURLをコマンド引数から受け取ります。
@@ -2688,8 +2845,10 @@ connect-timeout = 12
 max-time = 12
 user = "${ESC_USER}:${ESC_PASS}"
 EOF
-	chmod 600 "$CONF"
-	[ -n "$OWNER_ARGS" ] && chown "$OWNER_ARGS" "$CONF"
+	then
+		printf '%s\n\n' 'Redfish設定ファイルの作成に失敗しました。' >&2
+		return 1
+	fi
 	echo "Redfish設定ファイルを作成しました: $CONF"
 	echo "接続先は環境変数REDFISH_BASEで変更できます。"
 	echo "現在の想定接続先: $REDFISH_BASE"

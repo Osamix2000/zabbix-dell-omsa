@@ -34,7 +34,8 @@ OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmito
 - [🧪 手動確認](#manual-check)
 - [🧾 主な手動取得例](#manual-examples)
 - [⚙️ 主な環境変数](#environment-variables)
-- [🗄️ IPMIキャッシュについて](#ipmi-cache)
+- [🗄️ IPMI・BMCキャッシュについて](#ipmi-cache)
+- [🔒 スクリプト内の安全対策と残る制約](#security)
 - [📝 v2.0.3の主な変更](#changes-203)
 - [⚠️ 注意点](#notes)
 - [💡 Tips](#tips)
@@ -298,6 +299,12 @@ TEMP_UNSUPPORTED_VALUE=-999 /home/zabbix/.sh/omsa.sh tempstatus Inlet Temp
 ## 🛠️ インストール方法
 
 以下はrootで操作する前提です。**Gitとzabbix所有ファイルの操作は`runuser -u zabbix --`を付けて実行**します。先にZabbix Agentと`zabbix`ユーザーを準備してください。
+
+> [!WARNING]
+> 既存環境との互換性維持のため、以下の配置手順及びsudoers設定は変更していません。<br>
+> zabbixが変更できるスクリプトをroot権限で実行できる構成には権限昇格のリスクが残ります。<br>
+> スクリプト内の安全対策はこの問題を解消するものではありません。<br>
+> rootのみが更新できる実行ファイル・設定の配置への移行については、既存監視への影響を確認した上で別途検討してください。
 
 ### 1. リポジトリをクローン
 
@@ -650,6 +657,27 @@ chown zabbix:zabbix /home/zabbix/.config/dell-redfish.conf
 chmod 600 /home/zabbix/.config/dell-redfish.conf
 ```
 
+### Redfish設定の安全性と互換性
+
+監視に使用するcurl設定は、通常のファイルに限定し、最大16KiBまで読み取ります。<br>
+標準の設定例に含まれる項目に加え、次のオプションのみを受け付けます。<br>
+
+- `user`、`basic`、`digest`、`anyauth`
+- `insecure`、`cacert`、`capath`
+- `silent`、`show-error`、`fail`
+- `connect-timeout`、`max-time`、`noproxy`
+
+その他のオプション及び不正な書式は、実行せずにRedfish取得失敗として扱います。<br>
+コメント、空行、CRLF及び標準の引用符付き認証情報を受け付けます。<br>
+認証情報をコマンドラインやログへ出さず、検証済みのcurl設定のみを標準入力から渡します。<br>
+HTTP(S)のGETに限定し、curlの暗黙の設定ファイル読み込み、URL展開、HTTPエラーの成功扱いを抑止します。<br>
+既存の`insecure`指定やHTTPの利用可否は変更していません。<br>
+独自のcurlオプションを使用する環境では、更新前にオプション名を確認してください。<br>
+
+`--create-redfish-conf`は監視用のsudo実行から拒否されます。<br>
+rootによる直接作成時、既定のzabbixホーム内の認証設定はzabbixユーザーとして一時ファイルを作成し、0600で置換します。<br>
+既存の認証ファイルを本更新で自動移動・上書きすることはありません。<br>
+
 <a id="ism-snmp"></a>
 
 ## iSM In-band SNMP Get (開発中)
@@ -939,7 +967,7 @@ bash tests/omsa-ism-status-test.sh
 | `OMSABIN` | 自動判定 | OMSA用`omreport`の明示パス（指定時は最優先） |
 | `COMMAND_TIMEOUT` | `12` | 共通の内部タイムアウト秒数 |
 | `OMSA_TIMEOUT` | `12` | OMSAコマンドの内部タイムアウト秒数 |
-| `OMSA_BMC_SUMMARY_CACHE` | `/tmp/dell_hw_monitor_omsa_summary_<UID>.cache` | iDRAC管理IPv4情報の一時キャッシュ |
+| `OMSA_BMC_SUMMARY_CACHE` | `/run/dell_hw_monitor/omsa_summary.cache` (root実行時) | iDRAC管理IPv4情報の一時キャッシュ |
 | `OMSA_BMC_CACHE_TTL` | `240` | BMC・iDRAC情報キャッシュの有効秒数 |
 | `IPMI_TIMEOUT` | `12` | ipmitoolの内部タイムアウト秒数 |
 | `PERCCLI_TIMEOUT` | `12` | perccliの内部タイムアウト秒数 |
@@ -951,12 +979,41 @@ bash tests/omsa-ism-status-test.sh
 
 <a id="ipmi-cache"></a>
 
-## 🗄️ IPMIキャッシュについて
+## 🗄️ IPMI・BMCキャッシュについて
 
-`ipmitool -I open sensor`はZabbixから同時実行されると重くなりやすい為、スクリプト側でキャッシュします。<br>
-既定では`240`秒です。<br>
-IPMIセンサーキャッシュは、実行ユーザーごとに分離されます。<br>
-rootで手動確認したキャッシュが、Zabbix実行時に干渉しにくいようにしています。
+`ipmitool -I open sensor`及びOMSAのBMC/iDRAC情報は連続取得時の負荷軽減のためキャッシュします。<br>
+既定の保持時間は240秒です。<br>
+実行UIDごとに以下の専用ディレクトリをスクリプトが必要時のみ自動作成します。<br>
+
+| 実行ユーザー | キャッシュディレクトリ |
+|---|---|
+| root (Zabbixからsudoで実行する場合を含む) | `/run/dell_hw_monitor/` |
+| root以外 | `/tmp/dell_hw_monitor_<UID>/` |
+
+ディレクトリは実行UID所有・0700、キャッシュファイルは0600で生成します。<br>
+既定のキャッシュ名は`ipmi_sensor.cache`、`omsa_bmc.cache`、`omsa_summary.cache`です。<br>
+予測可能な一時ファイル名を使用せず、`mktemp`で生成したファイルを同じディレクトリ内で原子的に置換します。<br>
+シンボリックリンク、複数ハードリンク、所有権や権限が不適切なキャッシュを採用しません。<br>
+安全なディレクトリを用意できない場合はキャッシュを使わず直接取得します。<br>
+従来の`/tmp`直下のキャッシュは自動削除・移行せず、新しい取得時に専用キャッシュを生成します。<br>
+環境変数でキャッシュパスを明示指定する場合も、実行UID所有・0700の安全な親ディレクトリが必要です。<br>
+同じroot UIDで実行する手動取得とZabbix取得はキャッシュを共有します。<br>
+
+<a id="security"></a>
+
+## 🔒 スクリプト内の安全対策と残る制約
+
+- `zabbix`ユーザーがsudo経由で`--install-packages`及び`--create-redfish-conf`を呼び出した場合、管理操作を拒否します。
+- 一時ファイル・キャッシュとRedfish設定処理を防御的に変更しました。
+- 既存のZabbix Agent設定、監視キー、XMLテンプレート、sudoers設定及び設置場所は変更していません。
+
+実行スクリプトやその親ディレクトリがzabbixに書き換え可能な場合、スクリプト内の対策は回避され得ます。<br>
+また、Redfish認証設定の配置を変更していないため、認証情報の保護や接続先の信頼境界に関する根本的な対策は別途必要です。<br>
+これらの変更は多層防御の一部であり、root管理下の安全な実行経路を代替するものではありません。<br>
+
+```shell
+bash tests/omsa-security-compat-test.sh
+```
 
 <a id="changes-203"></a>
 
