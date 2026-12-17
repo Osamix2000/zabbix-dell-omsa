@@ -895,14 +895,41 @@ zabbix_agentd -t 'omsa.ismstatus'
 この項目は `/opt/dell/srvadmin/iSM/bin/dcismcfg --getismstatus` の出力を解析します。
 返却値は `OK` (稼働・iDRAC接続済み)、`NotRunning`、`Limited`、`Disconnected`、`Timeout`、`Unsupported`、`Unknown` のいずれかです。
 コマンドの終了コードが異常の場合は、正常メッセージが含まれていても `OK` にしません。
-既存のシステムヘルスや取得優先順位とは独立しており、既存のZabbixテンプレートには自動追加しません。
-必要なホストに `omsa.ismstatus` の文字列アイテムを追加して利用してください。
+既存のシステムヘルスや取得優先順位とは独立しています。
+
+### iSMのZabbix監視
+
+`dell-omsa-template-ja.xml` に `omsa.ismstatus` の文字列アイテムを追加しました。<br>
+5分間隔で取得し、直近2回連続で異常状態が返された場合のみ警告します。
+
+| 返却値 | 判定 |
+| --- | --- |
+| `OK` | 正常 (iSMが稼働・iDRAC接続済み) |
+| `Unsupported` | 対象外 (iSM未導入等)。障害扱いしない |
+| `NotRunning` | iSMサービス停止 |
+| `Limited` | 制限動作 |
+| `Disconnected` | iDRACとの通信不可 |
+| `Timeout` | iSMコマンドのタイムアウト |
+| `Unknown` | iSMコマンドの出力や状態を判定できない |
+
+`NotRunning`、`Limited`、`Disconnected`、`Timeout`、`Unknown` のみを異常として判定します。<br>
+異なる異常状態が続いた場合も2回連続の異常に該当し、次に `OK` または `Unsupported` が得られれば自動復旧します。<br>
+iSMを使用していないOMSA搭載サーバーでは、`Unsupported` が通常の文字列として取得され、iSMのトリガーは障害になりません。<br>
+データ未取得そのものに対するiSM専用のnodataトリガーは追加していません。<br>
+併せて、システムヘルス (`omsa.status`) の取得間隔を24時間から5分へ短縮しました。既存の監視キー・UUID・Discovery・その他のトリガーは維持します。
+
+既存のテンプレートへ再インポートすると、そのテンプレートをリンクしているすべてのホストに変更が反映されます。<br>
+事前に現在のテンプレートをエクスポートして保存し、各ホストのスクリプトとUserParameterが `omsa.ismstatus` に対応していることを確認してください。<br>
+現行のAgent設定にそのキーがない場合は、先に設定を更新し、稼働中のAgentへ反映してください。旧Agent設定のままではキー自体が監視不可になる可能性があります。<br>
+テンプレートのインポートでは既存のテンプレートを更新し、既存アイテムの削除やテンプレートのリンク解除・クリアは行わないでください。<br>
+対象ホストに同じキーの独自アイテムを追加済みの場合は、既存アイテムとの競合にも注意してください。
 SNMPによるハードウェア取得は[iSM In-band SNMP Get (開発中)](#ism-snmp)を参照してください。
 
 回帰テスト:
 
 ```shell
 bash tests/omsa-ism-status-test.sh
+bash tests/omsa-template-compat-test.sh
 ```
 
 ```shell
@@ -1028,7 +1055,7 @@ bash tests/omsa-ism-status-test.sh
 
 - `zabbix`ユーザーがsudo経由で`--install-packages`及び`--create-redfish-conf`を呼び出した場合、管理操作を拒否します。
 - 一時ファイル・キャッシュとRedfish設定処理を防御的に変更しました。
-- 既存のZabbix Agent設定、監視キー、XMLテンプレート、sudoers設定及び設置場所は変更していません。
+- この安全対策では既存のZabbix Agent設定、監視キー、XMLテンプレート、sudoers設定及び設置場所を変更していません。
 
 実行スクリプトやその親ディレクトリがzabbixに書き換え可能な場合、スクリプト内の対策は回避され得ます。<br>
 また、Redfish認証設定の配置を変更していないため、認証情報の保護や接続先の信頼境界に関する根本的な対策は別途必要です。<br>

@@ -229,7 +229,7 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                     <uuid>c4b37e6b4a0a4a88b022ffd2fd438889</uuid>
                     <name>システムヘルス</name>
                     <key>omsa.status</key>
-                    <delay>86400s</delay>
+                    <delay>5m</delay>
                     <history>90d</history>
                     <value_type>TEXT</value_type>
                     <trends>0</trends>
@@ -239,6 +239,35 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                             <value>OMSA: system information</value>
                         </tag>
                     </tags>
+                </item>
+                <item>
+                    <uuid>a0ff69a1a0794b75add34593b9bf8168</uuid>
+                    <name>iSM接続状態</name>
+                    <key>omsa.ismstatus</key>
+                    <delay>5m</delay>
+                    <history>90d</history>
+                    <value_type>CHAR</value_type>
+                    <trends>0</trends>
+                    <description>iDRAC Service Module (iSM) の稼働状態とiDRACへの接続状態を監視します。
+iSM未導入環境ではUnsupportedを返します。Unsupportedは障害判定の対象外です。</description>
+                    <tags>
+                        <tag>
+                            <tag>Application</tag>
+                            <value>OMSA: system information</value>
+                        </tag>
+                    </tags>
+                    <triggers>
+                        <trigger>
+                            <uuid>fee9b353b6e340929aad6c00c54e4ac8</uuid>
+                            <expression>count(/Template OMSA/omsa.ismstatus,#2,&quot;regexp&quot;,&quot;^(NotRunning|Limited|Disconnected|Timeout|Unknown)$&quot;)=2</expression>
+                            <name>iSMが正常に動作していません</name>
+                            <opdata>状態: {ITEM.LASTVALUE1}</opdata>
+                            <priority>WARNING</priority>
+                            <description>iSMの異常状態が直近2回連続した場合に警告します。
+OKまたはUnsupportedを受信した場合は自動的に復旧と判定します。
+iSM未導入環境や一時的な異常は障害扱いしません。</description>
+                        </trigger>
+                    </triggers>
                 </item>
             </items>
             <discovery_rules>
