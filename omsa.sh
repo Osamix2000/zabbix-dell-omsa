@@ -50,6 +50,9 @@ TEMP_UNSUPPORTED_VALUE="${TEMP_UNSUPPORTED_VALUE:--273}"
 # 厳密な10進バイト値を返したい場合は SIZE_BASE=1000 を指定してください。
 SIZE_BASE="${SIZE_BASE:-1024}"
 PERCCLI_BIN="${PERCCLI_BIN:-}"
+# iSM In-band SNMP Getは明示的に設定したホストのlocalhostにのみ問い合わせる。
+ISMSNMP_CONFIG_DIR="/etc/zabbix/dell-ism-snmp"
+ISMSNMP_ROOT=".1.3.6.1.4.1.674.10892.5"
 DEBUG="0"
 SOURCE_ONLY="0"
 LAST_SOURCE=""
@@ -70,6 +73,7 @@ HELP
 	${SCRIPT_NAME} --backend-status
 	${SCRIPT_NAME} --test-omsa
 	${SCRIPT_NAME} --test-ism
+	${SCRIPT_NAME} --test-ism-snmp
 	${SCRIPT_NAME} --test-local
 	${SCRIPT_NAME} --test-ipmi
 	${SCRIPT_NAME} --test-perccli
@@ -112,6 +116,7 @@ HELP
 
 補足:
 	OMSAで正常に取得できる場合はOMSAの値を優先します。
+	明示設定済みのiSM経由SNMPは、全体状態・ファン・RAMの取得元としてOMSAの次に使用します。
 	OMSAが未導入、失敗、非対応、対象項目が空の場合のみ他の方法で取得します。
 	OMSAがCritical/Failed/Degraded等の異常値を返した場合は、その値を採用します。
 	状態値は可能な範囲でOK/Warning/Critical/Unknown/Unsupportedへ正規化します。
@@ -863,9 +868,110 @@ function SystemIdracVersion {
 
 	PrintValue "none" "none"
 }
+# Net-SNMPの認証設定は専用のroot管理ディレクトリに置く。
+# 認証情報をコマンドライン・環境変数・ログに出さない。
+function ISMSNMPAvailable {
+	local DIR="$ISMSNMP_CONFIG_DIR"
+	local CONF="$DIR/snmp.conf"
+	[ -d "$DIR" ] && [ ! -L "$DIR" ] || return 1
+	[ -f "$CONF" ] && [ ! -L "$CONF" ] || return 1
+	[ "$(stat -c '%u:%a' "$DIR" 2>/dev/null)" = "0:700" ] || return 1
+	case "$(stat -c '%u:%a' "$CONF" 2>/dev/null)" in
+		0:600|0:400) ;;
+		*) return 1 ;;
+	esac
+	[ -r "$CONF" ] || return 1
+	grep -Eq '^[[:space:]]*defCommunity[[:space:]]+[^[:space:]#]' "$CONF" || return 1
+	IsCommand snmpget && IsCommand snmpwalk && IsCommand timeout
+}
+
+function ISMSNMPRun {
+	local CMD="$1" OID="$2"
+	case "$CMD" in
+		snmpget|snmpwalk) ;;
+		*) return 1 ;;
+	esac
+	[[ "$OID" =~ ^[.][0-9]+([.][0-9]+)+$ ]] || return 1
+	[[ "$OID" == "$ISMSNMP_ROOT".* ]] || return 1
+	ISMSNMPAvailable || return 1
+	LC_ALL=C SNMPCONFPATH="$ISMSNMP_CONFIG_DIR" \
+		RunWithTimeoutValue 5 "$CMD" -m '' -v2c -On -Oe -t 2 -r 0 udp:127.0.0.1:161 "$OID" 2>/dev/null
+}
+
+# 正しいOIDと型の値だけを採用する。No Such Objectや部分応答は成功扱いしない。
+function ISMSNMPInteger {
+	local OID="$1" OUT VALUE
+	OUT="$(ISMSNMPRun snmpget "$OID")" || return 1
+	[[ "$OUT" == "$OID = INTEGER: "* ]] || return 1
+	VALUE="${OUT#"$OID = INTEGER: "}"
+	[[ "$VALUE" =~ ^-?[0-9]+$ ]] || return 1
+	printf '%s\n' "$VALUE"
+}
+
+# 文字列列をOID末尾のIndexと名前の組へ変換する。
+# 対象外OIDや不正な型、重複Indexは採用しない。
+function ISMSNMPStringRows {
+	local OID="$1" OUT LINE REST INDEX VALUE
+	local RESULT="" SEEN=" "
+	OUT="$(ISMSNMPRun snmpwalk "$OID")" || return 1
+	[ -n "$OUT" ] || return 1
+	while IFS= read -r LINE; do
+		[[ "$LINE" == "$OID".* ]] || return 1
+		REST="${LINE#"$OID".}"
+		INDEX="${REST%% = *}"
+		[[ "$INDEX" =~ ^[0-9]+([.][0-9]+)*$ ]] || return 1
+		[[ "$SEEN" != *" $INDEX "* ]] || return 1
+		SEEN+="$INDEX "
+		[[ "$REST" == "$INDEX = STRING: \""*\" ]] || return 1
+		VALUE="${REST#"$INDEX = STRING: \""}"
+		VALUE="${VALUE%\"}"
+		[[ "$VALUE" =~ ^[[:alnum:]][[:alnum:]_.:\ -]*$ ]] || return 1
+		RESULT+="$(printf '%s\t%s' "$INDEX" "$VALUE")"$'\n'
+	done <<< "$OUT"
+	[ -n "$RESULT" ] || return 1
+	printf '%s' "$RESULT"
+}
+
+function ISMSNMPHealth {
+	case "$1" in
+		1|2) echo "Unknown" ;;
+		3) echo "OK" ;;
+		4) echo "Warning" ;;
+		5|6) echo "Critical" ;;
+		*) return 1 ;;
+	esac
+}
+
+# DellStatusProbeは下限側の警告・異常(7～10)も区別する。
+function ISMSNMPProbeHealth {
+	case "$1" in
+		7) echo "Warning" ;;
+		8|9|10) echo "Critical" ;;
+		*) ISMSNMPHealth "$1" ;;
+	esac
+}
+
+function SystemStatusISMSNMP {
+	local VALUE
+	VALUE="$(ISMSNMPInteger "$ISMSNMP_ROOT.2.1.0")" || return 1
+	ISMSNMPHealth "$VALUE"
+}
+
+function TestISMSNMP {
+	local VALUE
+	if ! ISMSNMPAvailable; then
+		echo "iSM-SNMP: Unsupported"
+	elif VALUE="$(SystemStatusISMSNMP)"; then
+		printf 'iSM-SNMP: OK (Health: %s)\n' "$VALUE"
+	else
+		echo "iSM-SNMP: Failed"
+	fi
+	echo
+}
+
 function SystemStatus {
 	local OUT VALUE
-	OUT="$(OMSAValueOrEmpty chassis)"
+	OUT="$(OMSAValueOrEmpty chassis)" || OUT=""
 	if [ -n "$OUT" ]; then
 		if echo "$OUT" | awk -F':' '
 			/SEVERITY/ {next}
@@ -882,6 +988,8 @@ function SystemStatus {
 		fi
 		return
 	fi
+
+	VALUE="$(SystemStatusISMSNMP)" && [ -n "$VALUE" ] && PrintValue "iSM-SNMP" "$VALUE" && return
 
 	VALUE="$(RedfishSystemHealth)"
 	[ -n "$VALUE" ] && PrintValue "Redfish" "$VALUE" && return
@@ -1122,9 +1230,58 @@ function FanDiscoveryIPMI {
 	printf '{\n"data":[%s\n]}\n' "$JSON"
 }
 
+# R260のSNMP名と既存IPMIの短い名称の差を吸収する。
+function ISMSNMPFanRows {
+	local ROWS INDEX NAME RESULT="" SEEN=$'\n'
+	ROWS="$(ISMSNMPStringRows "$ISMSNMP_ROOT.4.700.12.1.8")" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		if [[ "$NAME" =~ ^System\ Board\ (Fan[0-9]+[A-Za-z]?)$ ]]; then
+			NAME="${BASH_REMATCH[1]}"
+		fi
+		[[ "$SEEN" != *$'\n'"$NAME"$'\n'* ]] || return 1
+		SEEN+="$NAME"$'\n'
+		RESULT+="$(printf '%s\t%s' "$INDEX" "$NAME")"$'\n'
+	done <<< "$ROWS"
+	[ -n "$RESULT" ] || return 1
+	printf '%s' "$RESULT"
+}
+
+function FanDiscoveryISMSNMP {
+	local ROWS INDEX NAME RESULT=""
+	ROWS="$(ISMSNMPFanRows)" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		RESULT+="$(printf '\n{\n\"{#FAN}\": \"%s\"\n},' "$(echo "$NAME" | JsonEscape)")"
+	done <<< "$ROWS"
+	[ -n "$RESULT" ] || return 1
+	printf '{\n"data":[%s\n]}\n' "${RESULT%,}"
+}
+
+function FanStatusISMSNMP {
+	local FAN="$1" ITEM="$2" ROWS INDEX NAME VALUE
+	case "$ITEM" in rpm|status) ;; *) return 1 ;; esac
+	ROWS="$(ISMSNMPFanRows)" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		[ "$NAME" = "$FAN" ] || continue
+		case "$ITEM" in
+			rpm)
+				VALUE="$(ISMSNMPInteger "$ISMSNMP_ROOT.4.700.12.1.6.$INDEX")" || return 1
+				[[ "$VALUE" =~ ^[0-9]+$ ]] || return 1
+				printf '%s\n' "$VALUE"
+				;;
+			status)
+				VALUE="$(ISMSNMPInteger "$ISMSNMP_ROOT.4.700.12.1.5.$INDEX")" || return 1
+				ISMSNMPProbeHealth "$VALUE"
+				;;
+		esac
+		return $?
+	done <<< "$ROWS"
+	return 1
+}
+
 function FanDiscovery {
 	local OUT
 	OUT="$(FanDiscoveryOMSA)" && { [ "$SOURCE_ONLY" = "1" ] && echo "OMSA" || echo "$OUT"; SetSource "OMSA"; return; }
+	OUT="$(FanDiscoveryISMSNMP)" && { [ "$SOURCE_ONLY" = "1" ] && echo "iSM-SNMP" || echo "$OUT"; SetSource "iSM-SNMP"; return; }
 	OUT="$(FanDiscoveryIPMI)" && { [ "$SOURCE_ONLY" = "1" ] && echo "ipmitool" || echo "$OUT"; SetSource "ipmitool"; return; }
 	[ "$SOURCE_ONLY" = "1" ] && echo "none" || EmptyLLD
 }
@@ -1174,6 +1331,7 @@ function FanStatusIPMI {
 function FanStatus {
 	local VALUE
 	VALUE="$(FanStatusOMSA "$1" "$2")" && [ -n "$VALUE" ] && PrintValue "OMSA" "$VALUE" && return
+	VALUE="$(FanStatusISMSNMP "$1" "$2")" && [ -n "$VALUE" ] && PrintValue "iSM-SNMP" "$VALUE" && return
 	VALUE="$(FanStatusIPMI "$1" "$2")" && [ -n "$VALUE" ] && PrintValue "ipmitool" "$VALUE" && return
 	case "$2" in
 		rpm)
@@ -1432,9 +1590,9 @@ function PsuStatus {
 	PrintValue "none" "Unknown"
 }
 
-function RAMDiscovery {
-	local OUT RAMS RAM RESULT JSON
-	OUT="$(OMSARun chassis memory)"
+function RAMDiscoveryOMSA {
+	local OUT RAMS RAM RESULT="" JSON
+	OUT="$(OMSARun chassis memory)" || return 1
 	RAMS="$(printf '%s\n' "$OUT" | ExtractOmreportFields "Index" | grep -Eo '[0-9]+')"
 	if [ -n "$RAMS" ]; then
 		for RAM in $RAMS; do
@@ -1444,13 +1602,59 @@ function RAMDiscovery {
 		printf '{\n"data":[%s\n]}\n' "$JSON"
 		return
 	fi
-	EmptyLLD
+	return 1
+}
+
+function ISMSNMPRAMRows {
+	local ROWS INDEX NAME RESULT="" SEEN=$'\n'
+	ROWS="$(ISMSNMPStringRows "$ISMSNMP_ROOT.4.1100.50.1.8")" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		[[ "$SEEN" != *$'\n'"$NAME"$'\n'* ]] || return 1
+		SEEN+="$NAME"$'\n'
+		RESULT+="$(printf '%s\t%s' "$INDEX" "$NAME")"$'\n'
+	done <<< "$ROWS"
+	[ -n "$RESULT" ] || return 1
+	printf '%s' "$RESULT"
+}
+
+function RAMDiscoveryISMSNMP {
+	local ROWS INDEX NAME RESULT=""
+	ROWS="$(ISMSNMPRAMRows)" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		RESULT+="$(printf '\n{\n\"{#RAM}\": \"ism-ram:%s\"\n},' "$(echo "$NAME" | JsonEscape)")"
+	done <<< "$ROWS"
+	[ -n "$RESULT" ] || return 1
+	printf '{\n"data":[%s\n]}\n' "${RESULT%,}"
+}
+
+function RAMDiscovery {
+	local OUT
+	OUT="$(RAMDiscoveryOMSA)" && { [ "$SOURCE_ONLY" = "1" ] && echo "OMSA" || echo "$OUT"; SetSource "OMSA"; return; }
+	OUT="$(RAMDiscoveryISMSNMP)" && { [ "$SOURCE_ONLY" = "1" ] && echo "iSM-SNMP" || echo "$OUT"; SetSource "iSM-SNMP"; return; }
+	[ "$SOURCE_ONLY" = "1" ] && echo "none" || EmptyLLD
+}
+
+function RAMStatusISMSNMP {
+	local RAM="${1#ism-ram:}" ROWS INDEX NAME VALUE
+	ROWS="$(ISMSNMPRAMRows)" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		[ "$NAME" = "$RAM" ] || continue
+		VALUE="$(ISMSNMPInteger "$ISMSNMP_ROOT.4.1100.50.1.5.$INDEX")" || return 1
+		ISMSNMPHealth "$VALUE"
+		return $?
+	done <<< "$ROWS"
+	return 1
 }
 
 function RAMStatus {
 	local RAM="$1"
 	local OUT VALUE
-	OUT="$(OMSARun chassis memory index="$RAM")" || true
+	if [[ "$RAM" == ism-ram:* ]]; then
+		VALUE="$(RAMStatusISMSNMP "$RAM")" && [ -n "$VALUE" ] && PrintValue "iSM-SNMP" "$VALUE" && return
+		PrintValue "none" "Unknown"
+		return
+	fi
+	OUT="$(OMSARun chassis memory index="$RAM")" || OUT=""
 	VALUE="$(printf '%s\n' "$OUT" | ExtractOmreportField "Status")"
 	[ -n "$VALUE" ] && PrintValue "OMSA" "$(NormalizeHealth "$VALUE")" && return
 	PrintValue "none" "Unsupported"
@@ -2135,6 +2339,7 @@ function TestRedfish {
 
 function BackendStatus {
 	TestOMSA
+	TestISMSNMP
 	TestDmidecode
 	TestIPMI
 	TestPerccli
@@ -2189,6 +2394,9 @@ function HandleArgs {
 			;;
 		--test-ism)
 			TestISM
+			;;
+		--test-ism-snmp)
+			TestISMSNMP
 			;;
 		--test-local)
 			TestLocal
@@ -2248,7 +2456,8 @@ function HandleArgs {
 			RAMDiscovery
 			;;
 		ramstatus)
-			RAMStatus "$2"
+			shift
+			RAMStatus "$(JoinArgs "$@")"
 			;;
 		tempdiscovery)
 			TempDiscovery

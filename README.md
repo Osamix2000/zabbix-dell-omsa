@@ -4,9 +4,9 @@
 
 このリポジトリには、Dellサーバーのハードウェア情報をZabbixで監視する為のスクリプト、Zabbix Agent設定、Zabbixテンプレートが含まれています。<br>
 既存の`omsa.*`キーとの互換性を維持しつつ、OMSAが使える環境ではOMSAを最優先で使用します。<br>
-OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmitool -I open`、`perccli`、Redfish、`racadm`等で取得を試みます。
+OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmitool -I open`、`perccli`、iSM In-band SNMP Get、Redfish、`racadm`等で取得を試みます。
 
-更新日: 2026年10月19日(月)
+更新日: 2026年12月17日(木)
 
 ---
 
@@ -30,6 +30,7 @@ OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmito
 - [📥 必要パッケージ](#packages)
 - [💽 perccliについて](#perccli)
 - [🌐 Redfishについて](#redfish)
+- [iSM In-band SNMP Get (開発中)](#ism-snmp)
 - [🧪 手動確認](#manual-check)
 - [🧾 主な手動取得例](#manual-examples)
 - [⚙️ 主な環境変数](#environment-variables)
@@ -196,6 +197,7 @@ OMSAで取得できなかった項目だけ、OMSA以外の方法で取得を試
 | 取得元 | 主な用途 |
 |---|---|
 | OMSA | 既存OMSA監視環境での最優先取得元 |
+| iSM-SNMP (開発中) | 明示設定時の全体ヘルス、ファン、RAM |
 | dmidecode | モデル、サービスタグ、BIOSバージョン |
 | ipmitool -I open | BMC/iDRAC基本情報、温度、ファン、PSU系センサー |
 | perccli | PERC、RAID、物理ディスク、仮想ディスク、BBU/CV |
@@ -648,6 +650,63 @@ chown zabbix:zabbix /home/zabbix/.config/dell-redfish.conf
 chmod 600 /home/zabbix/.config/dell-redfish.conf
 ```
 
+<a id="ism-snmp"></a>
+
+## iSM In-band SNMP Get (開発中)
+
+PowerEdge R260で、iDRAC Service Module (iSM) を経由してホストOSのNet-SNMPからDell固有OIDを取得する方式を検証しています。
+本段階の対象はシステム全体のヘルス、ファンの一覧・状態・RPM、RAMの一覧・状態です。
+OMSAによる取得を最優先とし、これらの項目はOMSAで取得できない場合にiSM-SNMP、従来の取得元の順に試します。
+ディスク、温度、PSU、消費電力、バッテリーへのiSM-SNMP対応は別途実装・検証します。
+
+### 利用条件
+
+- iSMのIn-band SNMP Get及びOS-to-iDRACの接続が正常であること。
+- Net-SNMPのクライアントコマンド (`snmpget`、`snmpwalk`) と `timeout` が利用できること。
+- SNMPデーモンはlocalhostの読み取り専用アクセスに限定し、iSMが設定したプロキシでDell固有OIDが取得できること。
+- クライアント用設定は専用ディレクトリに置き、rootで管理すること。
+
+既に動作するIn-band SNMP Get環境でのみ有効化してください。
+スクリプトがSNMPデーモンやiDRAC側の設定を書き換えることはありません。
+
+```shell
+install -d -o root -g root -m 700 /etc/zabbix/dell-ism-snmp
+umask 077
+vim /etc/zabbix/dell-ism-snmp/snmp.conf
+chown root:root /etc/zabbix/dell-ism-snmp/snmp.conf
+chmod 600 /etc/zabbix/dell-ism-snmp/snmp.conf
+```
+
+`snmp.conf` には、ホストOSのlocalhost向け読み取り専用コミュニティを次の形式で設定します (例示の文字列は実際のコミュニティに置き換えてください)。
+
+```text
+defCommunity YOUR_LOCAL_READ_ONLY_COMMUNITY
+```
+
+実際の認証情報をGitに追加したりコマンドライン引数に指定したりしないでください。
+ディレクトリの権限は700、設定ファイルの権限は600又は400、いずれもroot所有とします。
+設定が無い場合や権限が不適切な場合はこの取得元を使用しません。
+接続先は `udp:127.0.0.1:161` のみであり、iDRACへの直接アクセスやSNMPの外部公開は行いません。
+
+### 確認
+
+```shell
+/home/zabbix/.sh/omsa.sh --test-ism-snmp
+/home/zabbix/.sh/omsa.sh --source status
+/home/zabbix/.sh/omsa.sh fandiscovery
+/home/zabbix/.sh/omsa.sh --source fandiscovery
+/home/zabbix/.sh/omsa.sh ramdiscovery
+/home/zabbix/.sh/omsa.sh --source ramdiscovery
+bash tests/omsa-ism-snmp-test.sh
+```
+
+`--source` で `iSM-SNMP` が返れば、今回追加した取得元を使っています。
+`--test-ism-snmp` はSNMP経由で全体ヘルスの値が取得できたかを表示し、iSM自身の接続状態を確認する `--test-ism` とは別の診断です。
+RAMはSNMPの行番号ではなくスロット名に基づく `ism-ram:DIMM.Socket.A1` 等のIDを利用します。
+R260のファン名は既存IPMIの `Fan1A` 等と互換性を保ちます。
+正常な0rpmと取得失敗を内部で区別し、既存の返却形式を維持します。
+本段階は模擬応答による回帰テスト済みですが、実装後の実機及びZabbix Agentからの検証は別途必要です。
+
 <a id="manual-check"></a>
 
 ## 🧪 手動確認
@@ -680,7 +739,7 @@ zabbix_agentd -t 'omsa.ismstatus'
 コマンドの終了コードが異常の場合は、正常メッセージが含まれていても `OK` にしません。
 既存のシステムヘルスや取得優先順位とは独立しており、既存のZabbixテンプレートには自動追加しません。
 必要なホストに `omsa.ismstatus` の文字列アイテムを追加して利用してください。
-SNMPによるハードウェア取得やRedfishの拡張は別途検証します。
+SNMPによるハードウェア取得は[iSM In-band SNMP Get (開発中)](#ism-snmp)を参照してください。
 
 回帰テスト:
 
