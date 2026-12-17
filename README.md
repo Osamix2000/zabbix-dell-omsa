@@ -197,7 +197,7 @@ OMSAで取得できなかった項目だけ、OMSA以外の方法で取得を試
 | 取得元 | 主な用途 |
 |---|---|
 | OMSA | 既存OMSA監視環境での最優先取得元 |
-| iSM-SNMP (開発中) | 明示設定時の全体ヘルス、ファン、RAM、物理/仮想ディスク、PERCコントローラー手動診断 |
+| iSM-SNMP (開発中) | 明示設定時の全体ヘルス、ファン、RAM、物理/仮想ディスク、温度、PERCコントローラー手動診断 |
 | dmidecode | モデル、サービスタグ、BIOSバージョン |
 | ipmitool -I open | BMC/iDRAC基本情報、温度、ファン、PSU系センサー |
 | perccli | PERC、RAID、物理ディスク、仮想ディスク、BBU/CV |
@@ -655,9 +655,9 @@ chmod 600 /home/zabbix/.config/dell-redfish.conf
 ## iSM In-band SNMP Get (開発中)
 
 PowerEdge R260で、iDRAC Service Module (iSM) を経由してホストOSのNet-SNMPからDell固有OIDを取得する方式を検証しています。
-本段階の対象はシステム全体のヘルス、ファンの一覧・状態・RPM、RAMの一覧・状態、物理ディスクの一覧・状態・故障予測、仮想ディスクの一覧・状態・RAID種類・容量です。
+本段階の対象はシステム全体のヘルス、ファンの一覧・状態・RPM、RAMの一覧・状態、物理ディスクの一覧・状態・故障予測、仮想ディスクの一覧・状態・RAID種類・容量、温度センサーの一覧・温度です。
 OMSAによる取得を最優先とし、これらの項目はOMSAで取得できない場合にiSM-SNMP、従来の取得元の順に試します。
-温度、PSU、消費電力、バッテリーへのiSM-SNMP対応は別途実装・検証します。
+PSU、消費電力、バッテリーの対応は取得経路・機種ごとの情報提供状況に応じて別途検証します。
 
 ### 利用条件
 
@@ -706,7 +706,7 @@ RAMはSNMPの行番号ではなくスロット名に基づく `ism-ram:DIMM.Sock
 R260のファン名は既存IPMIの `Fan1A` 等と互換性を保ちます。
 正常な0rpmと取得失敗を内部で区別し、既存の返却形式を維持します。
 2026年12月17日にR260で全体ヘルス、ファン7件のDiscovery、代表ファンの状態・RPM、RAM2件のDiscovery・状態が正常に取得できることを確認しました。
-ストレージ実装は模擬応答による回帰テスト済みですが、実装後の実機及びZabbix Agentからの検証は別途必要です。
+同実機でPERC H355、物理ディスク2件、仮想ディスク1件 (RAID-1) の状態・容量・故障予測も正常取得できました。サーバーをシャットダウンしてラックに設置した後の電源再投入でも、iSM・snmpdの自動起動、localhost限定待受、プロキシ1件、設定権限及び実装済みのDiscoveryを確認しました。Zabbix Agentからの最終検証は別途必要です。
 
 ### iSM-SNMPによるストレージ監視
 
@@ -740,7 +740,47 @@ bash tests/omsa-ism-storage-test.sh
 ```
 
 上記のIDはR260で検証した構成の例です。実際のDiscovery結果に含まれるIDを使用してください。
-大規模なディスク構成での連続ポーリング性能及び実機再起動後の挙動は今後検証します。
+大規模なディスク構成での連続ポーリング性能は今後検証します。
+
+### iSM-SNMPによる温度監視とRedfishによるDIMM温度補完
+
+- OMSAで取得できる温度は従来どおりOMSAを優先します。
+- iSM-SNMPを明示設定したホストでは、従来のRedfish `redfish-temp:N` IDを温度Discoveryに残します。Redfishのセンサー名とSNMPのセンサー名が一意に一致する場合、その温度はiSM-SNMPを優先します。
+- SNMPだけで取得できるセンサーには `ism-temp:<センサー名>` のIDを使用します。異なるセンサーの行Indexを推測して取得しません。
+- SNMPの温度報告値 (0.1℃単位) を℃に換算します。0℃や負の値を欠損扱いしません。
+- R260で確認した専用Redfish Sensor `Temperature.DIMM_MAX` を取得できる場合、`Max DIMM Temperature` を追加します。同名のセンサーが既にDiscoveryに含まれる場合は追加しません。
+- DIMM温度の補完のみPython 3 (標準ライブラリ) が必要です。未導入の場合はこの追加項目を使用せず、従来の監視を継続します。
+
+```shell
+/home/zabbix/.sh/omsa.sh tempdiscovery
+/home/zabbix/.sh/omsa.sh --source tempdiscovery
+/home/zabbix/.sh/omsa.sh tempstatus redfish-temp:0
+/home/zabbix/.sh/omsa.sh --source tempstatus redfish-temp:0
+/home/zabbix/.sh/omsa.sh tempstatus redfish-sensor:Temperature.DIMM_MAX
+/home/zabbix/.sh/omsa.sh --source tempstatus redfish-sensor:Temperature.DIMM_MAX
+```
+
+両取得元を組み合わせたDiscoveryでは `--source` は `iSM-SNMP+Redfish` を返します。個別値の取得元は `iSM-SNMP` 又は `Redfish` 等で返します。
+取得不可時は従来の数値 `-273` (既定値) を返し、`--source` は `none` とします。
+Redfishの旧温度一覧が一時的に取得できない場合、SNMP専用IDのDiscoveryに切り替わる可能性があります。Redfish復旧後に従来IDへ戻るため、LLDのアイテム履歴と残存期間を確認してください。
+現在の検証対象は実機に存在するセンサー名と形式であり、別機種での同名センサー・異なるRedfish構成の動作は追加検証が必要です。
+
+### IPMIのPSU誤検出対策
+
+OMSAが取得できない場合は `ipmitool -I open sdr type "Power Supply"` による種別確認を行います。
+名前に `PS` や `Power` が含まれるだけのチップセット・システムボード・消費電力等のセンサーはPSUとして扱いません。
+無効なセンサーは発見対象外とし、同名の複数センサーは個別に識別できないため採用しません。
+R260の実機ではSNMP/RedfishのPSU専用情報が無く、IPMIのPSUセンサーもDisabledと確認できたため、PSU Discoveryは空が期待されます。
+既存のOMSA PSU取得処理は変更していません。
+IPMIのみで実際にPSU情報を提供する別機種での実機確認及び連続取得性能の検証は今後行います。
+
+```shell
+/home/zabbix/.sh/omsa.sh psudiscovery
+/home/zabbix/.sh/omsa.sh --source psudiscovery
+bash tests/omsa-ism-thermal-psu-test.sh
+```
+
+温度・PSU関連の回帰テストにはPython 3が必要です。
 
 <a id="manual-check"></a>
 

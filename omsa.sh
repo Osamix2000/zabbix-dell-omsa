@@ -117,7 +117,7 @@ HELP
 
 補足:
 	OMSAで正常に取得できる場合はOMSAの値を優先します。
-	明示設定済みのiSM経由SNMPは、全体状態・ファン・RAM・物理/仮想ディスクの取得元としてOMSAの次に使用します。
+	明示設定済みのiSM経由SNMPは、全体状態・ファン・RAM・物理/仮想ディスク・温度の取得元としてOMSAの次に使用します。
 	OMSAが未導入、失敗、非対応、対象項目が空の場合のみ他の方法で取得します。
 	OMSAがCritical/Failed/Degraded等の異常値を返した場合は、その値を採用します。
 	状態値は可能な範囲でOK/Warning/Critical/Unknown/Unsupportedへ正規化します。
@@ -1603,7 +1603,7 @@ function FanStatus {
 }
 
 function TempDiscoveryOMSA {
-	local OUT LINE INDEX PROBE RESULT JSON
+	local OUT LINE INDEX="" PROBE="" RESULT="" JSON
 	OUT="$(OMSARun chassis temps)" || return 1
 	while IFS= read -r LINE; do
 		case "$LINE" in
@@ -1626,7 +1626,7 @@ function TempDiscoveryOMSA {
 }
 
 function TempDiscoveryIPMI {
-	local OUT RESULT JSON NAME INDEX DISP
+	local OUT RESULT="" JSON NAME INDEX DISP
 	OUT="$(IPMISensorOutput)" || return 1
 	while IFS=$'\t' read -r NAME INDEX DISP; do
 		[ -n "$NAME" ] || continue
@@ -1660,7 +1660,7 @@ function TempDiscoveryIPMI {
 }
 
 function TempDiscoveryRedfish {
-	local OUT RESULT JSON LINE NAME INDEX DISP N
+	local OUT RESULT="" JSON LINE NAME INDEX DISP N
 	OUT="$(RedfishThermalOutput)" || return 1
 	N=0
 	while IFS= read -r LINE; do
@@ -1677,9 +1677,147 @@ function TempDiscoveryRedfish {
 	printf '{\n"data":[%s\n]}\n' "$JSON"
 }
 
+# SNMPの行番号ではなく、一意なプローブ名で温度を識別する。
+function ISMSNMPTempRows {
+	local ROWS INDEX NAME RESULT="" SEEN=$'\n'
+	ROWS="$(ISMSNMPStringRows "$ISMSNMP_ROOT.4.700.20.1.8")" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		[[ "$SEEN" != *$'\n'"$NAME"$'\n'* ]] || return 1
+		SEEN+="$NAME"$'\n'
+		RESULT+="$(printf '%s\t%s' "$INDEX" "$NAME")"$'\n'
+	done <<< "$ROWS"
+	[ -n "$RESULT" ] || return 1
+	printf '%s' "$RESULT"
+}
+
+function TempStatusISMSNMP {
+	local TARGET="$1" ROWS INDEX NAME VALUE
+	ROWS="$(ISMSNMPTempRows)" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		[ "$NAME" = "$TARGET" ] || continue
+		VALUE="$(ISMSNMPInteger "$ISMSNMP_ROOT.4.700.20.1.6.$INDEX")" || return 1
+		# アナログ温度の単位は0.1℃。異常な予約値・範囲外は採用しない。
+		# 0℃・負の温度、警告域の高温も有効値として扱う。
+		LC_ALL=C awk -v V="$VALUE" 'BEGIN {
+			if (V <= -2730 || V > 10000) exit 1
+			printf "%.1f\n", V / 10
+		}'
+		return $?
+	done <<< "$ROWS"
+	return 1
+}
+
+# 従来のRedfish温度IDの採番をそのまま使う。新しいIndexを推測して当てない。
+function RedfishLegacyTempRows {
+	local OUT LINE NAME N=0 RESULT=""
+	OUT="$(RedfishThermalOutput)" || return 1
+	while IFS= read -r LINE; do
+		printf '%s\n' "$LINE" | grep -q '"ReadingCelsius"' || continue
+		NAME="$(JsonStringValueFromLine "$LINE" "Name" | Trim)"
+		[ -n "$NAME" ] || NAME="Redfish Temp $N"
+		[[ "$NAME" != *$'\t'* && "$NAME" != *$'\n'* ]] || return 1
+		RESULT+="$(printf 'redfish-temp:%s\t%s' "$N" "$NAME")"$'\n'
+		N=$((N + 1))
+	done <<< "$(printf '%s\n' "$OUT" | JsonObjectLines)"
+	[ -n "$RESULT" ] || return 1
+	printf '%s' "$RESULT"
+}
+
+function RedfishLegacyTempName {
+	local TARGET="$1" ROWS INDEX NAME MATCH="" COUNT=0
+	ROWS="$(RedfishLegacyTempRows)" || return 1
+	while IFS=$'\t' read -r INDEX NAME; do
+		[ "$INDEX" = "$TARGET" ] && MATCH="$NAME"
+	done <<< "$ROWS"
+	[ -n "$MATCH" ] || return 1
+	# 複数のRedfishセンサーが同名ならSNMPの1件へ割り当てない。
+	while IFS=$'\t' read -r INDEX NAME; do
+		[ "$NAME" = "$MATCH" ] && COUNT=$((COUNT + 1))
+	done <<< "$ROWS"
+	[ "$COUNT" -eq 1 ] || return 1
+	printf '%s\n' "$MATCH"
+}
+
+# 実機で確認した専用Sensorリソース。JSONのネスト、null、型、単位を厳密に判定。
+# python3はこの補完項目に限って任意依存とし、既存環境には必須としない。
+function TempStatusRedfishDIMM {
+	local OUT
+	IsCommand python3 || return 1
+	OUT="$(RedfishGet /redfish/v1/Chassis/System.Embedded.1/Sensors/Temperature.DIMM_MAX)" || return 1
+	[ -n "$OUT" ] || return 1
+	printf '%s\n' "$OUT" | python3 -c '
+import json
+import math
+import sys
+
+try:
+	data = json.load(sys.stdin)
+	if not isinstance(data, dict):
+		sys.exit(1)
+	status = data.get("Status")
+	v = data.get("Reading")
+	if (
+		data.get("ReadingType") != "Temperature"
+		or data.get("ReadingUnits") != "Cel"
+		or data.get("PhysicalContext") != "MemorySubsystem"
+		or not isinstance(status, dict)
+		or status.get("State") != "Enabled"
+		or isinstance(v, bool)
+		or not isinstance(v, (int, float))
+		or not math.isfinite(v)
+		or not -273 < v <= 1000
+	):
+		sys.exit(1)
+	print(format(v, ".12g"))
+except (ValueError, TypeError, OverflowError):
+	sys.exit(1)
+' 2>/dev/null
+}
+
+# iSM-SNMPを有効化したホストのみ従来のRedfish LLDを補完する。
+# 既存redfish-temp:Nを維持し、同名のSNMPセンサーを重複発見しない。
+function TempDiscoveryCombined {
+	local SNMP_ROWS RF_ROWS INDEX NAME RESULT="" SEEN=$'\n' SRC=""
+	local DIMM_NAME="Max DIMM Temperature" DIMM_VALUE
+	ISMSNMPAvailable || return 1
+	SNMP_ROWS="$(ISMSNMPTempRows)" || SNMP_ROWS=""
+	RF_ROWS="$(RedfishLegacyTempRows)" || RF_ROWS=""
+	if [ -n "$RF_ROWS" ]; then
+		while IFS=$'\t' read -r INDEX NAME; do
+			RESULT+="$(printf '\n{\n\"{#TEMP}\": \"%s\",\n\"{#TEMPINDEX}\": \"%s\"\n},' "$(echo "$NAME" | JsonEscape)" "$INDEX")"
+			SEEN+="$NAME"$'\n'
+		done <<< "$RF_ROWS"
+		SRC="Redfish"
+	fi
+	if [ -n "$SNMP_ROWS" ]; then
+		while IFS=$'\t' read -r INDEX NAME; do
+			[[ "$SEEN" != *$'\n'"$NAME"$'\n'* ]] || continue
+			RESULT+="$(printf '\n{\n\"{#TEMP}\": \"%s\",\n\"{#TEMPINDEX}\": \"ism-temp:%s\"\n},' "$(echo "$NAME" | JsonEscape)" "$(echo "$NAME" | JsonEscape)")"
+			SEEN+="$NAME"$'\n'
+		done <<< "$SNMP_ROWS"
+		[ -n "$SRC" ] && SRC="iSM-SNMP+Redfish" || SRC="iSM-SNMP"
+	fi
+	# ベースの温度情報がない場合は従来の取得元にフォールバックする。
+	[ -n "$RESULT" ] || return 1
+	if [[ "$SEEN" != *$'\n'"$DIMM_NAME"$'\n'* ]]; then
+		DIMM_VALUE="$(TempStatusRedfishDIMM)" || DIMM_VALUE=""
+		if [ -n "$DIMM_VALUE" ]; then
+			RESULT+="$(printf '\n{\n\"{#TEMP}\": \"%s\",\n\"{#TEMPINDEX}\": \"redfish-sensor:Temperature.DIMM_MAX\"\n},' "$DIMM_NAME")"
+			[ "$SRC" != "iSM-SNMP" ] || SRC="iSM-SNMP+Redfish"
+		fi
+	fi
+	if [ "$SOURCE_ONLY" = "1" ]; then
+		PrintValue "$SRC" ""
+	else
+		SetSource "$SRC"
+		printf '{\n"data":[%s\n]}\n' "${RESULT%,}"
+	fi
+}
+
 function TempDiscovery {
 	local OUT
 	OUT="$(TempDiscoveryOMSA)" && { [ "$SOURCE_ONLY" = "1" ] && echo "OMSA" || echo "$OUT"; SetSource "OMSA"; return; }
+	TempDiscoveryCombined && return
 	OUT="$(TempDiscoveryRedfish)" && { [ "$SOURCE_ONLY" = "1" ] && echo "Redfish" || echo "$OUT"; SetSource "Redfish"; return; }
 	OUT="$(TempDiscoveryIPMI)" && { [ "$SOURCE_ONLY" = "1" ] && echo "ipmitool" || echo "$OUT"; SetSource "ipmitool"; return; }
 	[ "$SOURCE_ONLY" = "1" ] && echo "none" || EmptyLLD
@@ -1777,23 +1915,49 @@ function TempStatusRedfish {
 		')"
 	fi
 	[ -n "$LINE" ] || return 1
-	VALUE="$(JsonNumberValueFromLine "$LINE" "ReadingCelsius")"
+	VALUE="$(printf '%s\n' "$LINE" | sed -nE 's/.*"ReadingCelsius"[[:space:]]*:[[:space:]]*(-?[0-9]+([.][0-9]+)?)[[:space:]]*[,}].*/\1/p')"
 	[ -n "$VALUE" ] || return 1
 	printf '%s\n' "$VALUE"
 }
 
 function TempStatus {
-	local VALUE
-	VALUE="$(TempStatusOMSA "$1")" && [ -n "$VALUE" ] && PrintValue "OMSA" "$VALUE" && return
-	VALUE="$(TempStatusRedfish "$1")" && [ -n "$VALUE" ] && PrintValue "Redfish" "$VALUE" && return
-	VALUE="$(TempStatusIPMI "$1")" && [ -n "$VALUE" ] && PrintValue "ipmitool" "$VALUE" && return
+	local TARGET="$1" VALUE NAME=""
+	case "$TARGET" in
+		redfish-sensor:Temperature.DIMM_MAX)
+			VALUE="$(TempStatusRedfishDIMM)" && [ -n "$VALUE" ] && PrintValue "Redfish" "$VALUE" && return
+			PrintValue "none" "$TEMP_UNSUPPORTED_VALUE"
+			return
+			;;
+		ism-temp:*)
+			NAME="${TARGET#ism-temp:}"
+			VALUE="$(TempStatusISMSNMP "$NAME")" && [ -n "$VALUE" ] && PrintValue "iSM-SNMP" "$VALUE" && return
+			# SNMP専用IDを別のセンサーへ推測で対応付けない。
+			PrintValue "none" "$TEMP_UNSUPPORTED_VALUE"
+			return
+			;;
+		*)
+			VALUE="$(TempStatusOMSA "$TARGET")" && [ -n "$VALUE" ] && PrintValue "OMSA" "$VALUE" && return
+			if ISMSNMPAvailable; then
+				if [[ "$TARGET" =~ ^redfish-temp:[0-9]+$ ]]; then
+					NAME="$(RedfishLegacyTempName "$TARGET")" || NAME=""
+				elif [[ "$TARGET" != ipmi:* && ! "$TARGET" =~ ^[0-9]+$ ]]; then
+					NAME="$TARGET"
+				fi
+				if [ -n "$NAME" ]; then
+					VALUE="$(TempStatusISMSNMP "$NAME")" && [ -n "$VALUE" ] && PrintValue "iSM-SNMP" "$VALUE" && return
+				fi
+			fi
+			;;
+	esac
+	VALUE="$(TempStatusRedfish "$TARGET")" && [ -n "$VALUE" ] && PrintValue "Redfish" "$VALUE" && return
+	VALUE="$(TempStatusIPMI "$TARGET")" && [ -n "$VALUE" ] && PrintValue "ipmitool" "$VALUE" && return
 	# ZabbixのNumeric(float)アイテムをunsupportedにしないため、取得不可時は数値を返す
 	# 既定は -273 です。未対応/取得不可が一目で分かるようにしています。
 	PrintValue "none" "$TEMP_UNSUPPORTED_VALUE"
 }
 
 function PsuDiscoveryOMSA {
-	local OUT PSUS PSU RESULT JSON
+	local OUT PSUS PSU RESULT="" JSON
 	OUT="$(OMSARun chassis pwrsupplies)" || return 1
 	PSUS="$(printf '%s\n' "$OUT" | ExtractOmreportFields "Index")"
 	[ -n "$PSUS" ] || return 1
@@ -1804,16 +1968,59 @@ function PsuDiscoveryOMSA {
 	printf '{\n"data":[%s\n]}\n' "$JSON"
 }
 
+# センサー名からPSUを推測せず、IPMI SDRのセンサー種別がPower Supplyの行だけを使う。
+# Disabledは非提供扱い。一方で実際の異常・未確定状態は正常扱いにしない。
+function IPMIPsuRows {
+	local OUT
+	OUT="$(LC_ALL=C IPMIRun sdr type "Power Supply")" || return 1
+	[ -n "$OUT" ] || return 1
+	printf '%s\n' "$OUT" | awk -F'|' '
+		function trim(s) {
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+			return s
+		}
+		NF >= 5 {
+			name=trim($1)
+			number=tolower(trim($2))
+			state=tolower(trim($3))
+			detail=tolower(trim($5))
+			if (name !~ /^[[:alnum:]][[:alnum:]_.: -]*$/ || number !~ /^[0-9a-f][0-9a-f]h$/) next
+			if (detail=="disabled") next
+			if (state=="ns" && (detail=="" || detail=="no reading")) next
+			if (detail ~ /(failure detected|predictive failure|power supply failure|input lost|input out of range|ac lost|not present|presence not detected|absent)/ || state=="cr" || state=="nr")
+				health="Critical"
+			else if (state=="nc")
+				health="Warning"
+			else if (state=="ok")
+				health="OK"
+			else
+				health="Unknown"
+			count[name]++
+			if (count[name]==1) {
+				order[++n]=name
+				value[name]=health
+			}
+		}
+		END {
+			for (i=1;i<=n;i++)
+				if (count[order[i]]==1) {
+					printf "%s\t%s\n", order[i], value[order[i]]
+					found=1
+				}
+			if (!found) exit 1
+		}
+	'
+}
+
 function PsuDiscoveryIPMI {
-	local OUT RESULT JSON NAME
-	OUT="$(IPMISensorOutput)" || return 1
-	while IFS= read -r NAME; do
+	local ROWS RESULT="" NAME HEALTH
+	ROWS="$(IPMIPsuRows)" || return 1
+	while IFS=$'\t' read -r NAME HEALTH; do
 		[ -n "$NAME" ] || continue
 		RESULT+="$(printf '\n{\n\"{#PSU}\": \"%s\"\n},' "$(echo "$NAME" | JsonEscape)")"
-	done <<< "$(echo "$OUT" | awk -F'|' 'tolower($1) ~ /(ps|power)/ {gsub(/^ *| *$/, "", $1); print $1}')"
+	done <<< "$ROWS"
 	[ -n "$RESULT" ] || return 1
-	JSON="$(echo "$RESULT" | sed '$s/,$//')"
-	printf '{\n"data":[%s\n]}\n' "$JSON"
+	printf '{\n"data":[%s\n]}\n' "${RESULT%,}"
 }
 
 function PsuDiscovery {
@@ -1835,11 +2042,14 @@ function PsuStatusOMSA {
 }
 
 function PsuStatusIPMI {
-	local PSU="$1"
-	local VALUE
-	VALUE="$(IPMISensorOutput | awk -F'|' -v P="$PSU" '{name=$1; gsub(/^ *| *$/, "", name); if(name==P){gsub(/^ *| *$/, "", $4); print $4; exit}}')"
-	[ -n "$VALUE" ] || return 1
-	NormalizeHealth "$VALUE"
+	local PSU="$1" ROWS NAME HEALTH
+	ROWS="$(IPMIPsuRows)" || return 1
+	while IFS=$'\t' read -r NAME HEALTH; do
+		[ "$NAME" = "$PSU" ] || continue
+		printf '%s\n' "$HEALTH"
+		return
+	done <<< "$ROWS"
+	return 1
 }
 
 function PsuStatus {
