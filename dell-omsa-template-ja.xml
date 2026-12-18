@@ -46,6 +46,10 @@ https://github.com/ronivay/zabbix-dell-omsa</description>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                 </item>
                 <item>
@@ -60,6 +64,10 @@ https://github.com/ronivay/zabbix-dell-omsa</description>
                         <tag>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
+                        </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
                         </tag>
                     </tags>
                 </item>
@@ -78,6 +86,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                 </item>
                 <item>
@@ -91,6 +103,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                         <tag>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
+                        </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
                         </tag>
                     </tags>
                 </item>
@@ -106,6 +122,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                 </item>
                 <item>
@@ -119,6 +139,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                         <tag>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
+                        </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
                         </tag>
                     </tags>
                 </item>
@@ -134,6 +158,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                 </item>
                 <item>
@@ -146,6 +174,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                         <tag>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
+                        </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
                         </tag>
                     </tags>
                 </item>
@@ -161,6 +193,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                 </item>
                 <item>
@@ -174,6 +210,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                         <tag>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
+                        </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
                         </tag>
                     </tags>
                 </item>
@@ -191,6 +231,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                 </item>
                 <item>
@@ -206,6 +250,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                         <tag>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
+                        </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
                         </tag>
                     </tags>
                 </item>
@@ -223,6 +271,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                 </item>
                 <item>
@@ -237,6 +289,10 @@ https://www.dell.com/support/manuals/ja-jp/xc7525-core/idrac9_7.xx_ug/idrac9%E3%
                         <tag>
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
+                        </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
                         </tag>
                     </tags>
                 </item>
@@ -255,6 +311,10 @@ iSM未導入環境ではUnsupportedを返します。Unsupportedは障害判定�
                             <tag>Application</tag>
                             <value>OMSA: system information</value>
                         </tag>
+                        <tag>
+                            <tag>template</tag>
+                            <value>dell-omsa</value>
+                        </tag>
                     </tags>
                     <triggers>
                         <trigger>
@@ -266,6 +326,12 @@ iSM未導入環境ではUnsupportedを返します。Unsupportedは障害判定�
                             <description>iSMの異常状態が直近2回連続した場合に警告します。
 OKまたはUnsupportedを受信した場合は自動的に復旧と判定します。
 iSM未導入環境や一時的な異常は障害扱いしません。</description>
+                            <tags>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
+                            </tags>
                         </trigger>
                     </triggers>
                 </item>
@@ -289,6 +355,10 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                                     <tag>Application</tag>
                                     <value>OMSA: system information</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                         </item_prototype>
                         <item_prototype>
@@ -302,6 +372,10 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                                 <tag>
                                     <tag>Application</tag>
                                     <value>OMSA: system information</value>
+                                </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
                                 </tag>
                             </tags>
                         </item_prototype>
@@ -328,6 +402,10 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                                     <tag>Application</tag>
                                     <value>OMSA: fans</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                         </item_prototype>
                         <item_prototype>
@@ -343,6 +421,10 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                                     <tag>Application</tag>
                                     <value>OMSA: fans</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                             <trigger_prototypes>
                                 <trigger_prototype>
@@ -354,6 +436,12 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
 故障によって動作していないか、元から付いていない可能性があります。
 温度が高くない場合は無視してOKです。</description>
                                     <manual_close>YES</manual_close>
+                                    <tags>
+                                        <tag>
+                                            <tag>template</tag>
+                                            <value>dell-omsa</value>
+                                        </tag>
+                                    </tags>
                                 </trigger_prototype>
                             </trigger_prototypes>
                         </item_prototype>
@@ -381,6 +469,10 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                                     <tag>Application</tag>
                                     <value>OMSA: physical disks controller {#CONTROLLER}</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                             <trigger_prototypes>
                                 <trigger_prototype>
@@ -391,6 +483,12 @@ iSM未導入環境や一時的な異常は障害扱いしません。</descripti
                                     <description>ディスクの状態がよろしくないかもしれません。
 smartctlやOMSA等で確認し、故障する前に交換を検討してください。</description>
                                     <manual_close>YES</manual_close>
+                                    <tags>
+                                        <tag>
+                                            <tag>template</tag>
+                                            <value>dell-omsa</value>
+                                        </tag>
+                                    </tags>
                                 </trigger_prototype>
                             </trigger_prototypes>
                         </item_prototype>
@@ -408,6 +506,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <tag>Application</tag>
                                     <value>OMSA: physical disks controller {#CONTROLLER}</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                             <trigger_prototypes>
                                 <trigger_prototype>
@@ -418,6 +520,12 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <description>smartctlまたはOMSAでディスクの状態を確認してください。
 実際に故障していた場合は、ディスクを購入し交換して冗長性を保つようにしてください。</description>
                                     <manual_close>YES</manual_close>
+                                    <tags>
+                                        <tag>
+                                            <tag>template</tag>
+                                            <value>dell-omsa</value>
+                                        </tag>
+                                    </tags>
                                 </trigger_prototype>
                             </trigger_prototypes>
                         </item_prototype>
@@ -445,6 +553,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <tag>Application</tag>
                                     <value>OMSA: power supplies</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                             <trigger_prototypes>
                                 <trigger_prototype>
@@ -455,6 +567,12 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <description>電源ケーブルを繋いでいない場合は無視してください。
 2本電源ケーブルを接続しているのにも関わらず通知が来る場合は、片方電源ユニットが故障している可能性があります。</description>
                                     <manual_close>YES</manual_close>
+                                    <tags>
+                                        <tag>
+                                            <tag>template</tag>
+                                            <value>dell-omsa</value>
+                                        </tag>
+                                    </tags>
                                 </trigger_prototype>
                             </trigger_prototypes>
                         </item_prototype>
@@ -476,6 +594,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                 <tag>
                                     <tag>Application</tag>
                                     <value>OMSA: power consumption</value>
+                                </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
                                 </tag>
                             </tags>
                         </item_prototype>
@@ -503,6 +625,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <tag>Application</tag>
                                     <value>OMSA: RAM</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                             <trigger_prototypes>
                                 <trigger_prototype>
@@ -510,6 +636,12 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <expression>find(/Template OMSA/omsa.ramstatus[{#RAM}],#1,&quot;iregexp&quot;,&quot;Ok&quot;)=0</expression>
                                     <name>メモリ: {#RAM}が正常では無い可能性があります</name>
                                     <priority>AVERAGE</priority>
+                                    <tags>
+                                        <tag>
+                                            <tag>template</tag>
+                                            <value>dell-omsa</value>
+                                        </tag>
+                                    </tags>
                                 </trigger_prototype>
                             </trigger_prototypes>
                         </item_prototype>
@@ -536,6 +668,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <tag>Application</tag>
                                     <value>OMSA: temperatures</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                         </item_prototype>
                     </item_prototypes>
@@ -561,6 +697,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <tag>Application</tag>
                                     <value>OMSA: virtual disks controller {#CONTROLLER}</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                         </item_prototype>
                         <item_prototype>
@@ -574,6 +714,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                 <tag>
                                     <tag>Application</tag>
                                     <value>OMSA: virtual disks controller {#CONTROLLER}</value>
+                                </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
                                 </tag>
                             </tags>
                         </item_prototype>
@@ -590,6 +734,10 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <tag>Application</tag>
                                     <value>OMSA: virtual disks controller {#CONTROLLER}</value>
                                 </tag>
+                                <tag>
+                                    <tag>template</tag>
+                                    <value>dell-omsa</value>
+                                </tag>
                             </tags>
                             <trigger_prototypes>
                                 <trigger_prototype>
@@ -600,6 +748,12 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                                     <description>ストレージの破損でRAIDが崩壊した可能性があります。
 もし誤検知である場合は手動でクローズしてください。</description>
                                     <manual_close>YES</manual_close>
+                                    <tags>
+                                        <tag>
+                                            <tag>template</tag>
+                                            <value>dell-omsa</value>
+                                        </tag>
+                                    </tags>
                                 </trigger_prototype>
                             </trigger_prototypes>
                         </item_prototype>

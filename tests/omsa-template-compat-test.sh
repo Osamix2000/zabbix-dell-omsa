@@ -86,6 +86,21 @@ expected_discovery_keys = {
 }
 discovery_keys = {item.findtext("key") for item in template.findall("./discovery_rules/discovery_rule")}
 check("existing discovery rules preserved", discovery_keys == expected_discovery_keys)
+# The filter must match both static and LLD-generated monitoring entities.
+common_tag = ("template", "dell-omsa")
+def tags(node):
+	return [(tag.findtext("tag"), tag.findtext("value")) for tag in node.findall("tags/tag")]
+
+for kind in ("item", "item_prototype", "trigger", "trigger_prototype"):
+	nodes = list(template.iter(kind))
+	check(f"{kind} exists", bool(nodes))
+	for node in nodes:
+		label = node.findtext("key") or node.findtext("name")
+		check(f"{kind} {label}: exactly one dedicated filter tag", tags(node).count(common_tag) == 1)
+		if kind in ("item", "item_prototype"):
+			check(f"{kind} {label}: legacy Application classification preserved", any(name == "Application" and value.startswith("OMSA: ") for name, value in tags(node)))
+check("template-level Application tag preserved", tags(template) == [("Application", "OMSA")])
+
 print(f"Zabbix template compatibility test: OK ({checks} assertions)")
 PY
 echo
