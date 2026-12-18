@@ -6,7 +6,7 @@
 既存の`omsa.*`キーとの互換性を維持しつつ、OMSAが使える環境ではOMSAを最優先で使用します。<br>
 OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmitool -I open`、`perccli`、iSM In-band SNMP Get、Redfish、`racadm`等で取得を試みます。
 
-更新日: 2026年12月17日(木)
+更新日: 2026年12月18日(金)
 
 ---
 
@@ -30,13 +30,13 @@ OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmito
 - [📥 必要パッケージ](#packages)
 - [💽 perccliについて](#perccli)
 - [🌐 Redfishについて](#redfish)
-- [iSM In-band SNMP Get (開発中)](#ism-snmp)
+- [📡 iSM In-band SNMP Get](#ism-snmp)
 - [🧪 手動確認](#manual-check)
 - [🧾 主な手動取得例](#manual-examples)
 - [⚙️ 主な環境変数](#environment-variables)
 - [🗄️ IPMI・BMCキャッシュについて](#ipmi-cache)
 - [🔒 スクリプト内の安全対策と残る制約](#security)
-- [📝 v2.0.3の主な変更](#changes-203)
+- [📝 v2.0.4の主な変更](#changes-204)
 - [⚠️ 注意点](#notes)
 - [💡 Tips](#tips)
 
@@ -64,30 +64,32 @@ OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmito
 
 | 種別 | バージョン |
 |---|---|
-| スクリプト | 2.0.3 |
+| スクリプト | 2.0.4 |
 | OMSA | 9.4系 / 11.0.0.0 / 11.1.0.0 |
 | Zabbix | 7.0.31 / 7.0.32 |
 | perccli | 007.1020.0000.0000 |
 
-### 開発版の実機検証範囲
+### v2.0.4の実機検証範囲
 
 | 機種 | OS | 確認済みの範囲 |
 |---|---|---|
-| PowerEdge R260 | Ubuntu 26.04.1 | iSM-SNMP・Redfishによる主要な監視項目、Zabbix 7.0.32での取得と共通タグによる絞り込み |
-| PowerEdge R540 | Ubuntu 24.04.5 | 既存OMSAと開発版のDiscovery及び個別監視値、iSM接続状態の取得 |
-| PowerEdge R530 | Ubuntu 26.04.1 | 既存OMSAと開発版のDiscovery及び個別監視値、iSM接続状態の取得 |
-| PowerEdge R720xd | CentOS 7 | 既存OMSAと開発版のDiscovery及び個別監視値、iSM未導入時の判定 |
-| Dell EMC NX3240 | - | 開発版の機種名・システムヘルス・iSM接続状態、OMSAのAC入力喪失に対するシステムヘルス判定 |
+| PowerEdge R260 | Ubuntu 26.04.1 | iSM-SNMP・Redfishによる主要な監視項目、Zabbix Agent 7.0.32経由での取得、ディスクDiscovery及び共通タグによる絞り込み |
+| PowerEdge R540 | Ubuntu 24.04.5 | 既存OMSAとのDiscovery及び個別監視値の比較、iSM接続状態、本番Agent経由でのモデル・ヘルス・iSM取得 |
+| PowerEdge R530 | Ubuntu 26.04.1 | 既存OMSAとのDiscovery及び個別監視値の比較、iSM接続状態、本番Agent経由でのモデル・ヘルス・iSM取得 |
+| PowerEdge R720xd | CentOS 7 | 既存OMSAとのDiscovery及び個別監視値の比較、iSM非対応時の判定、本番Agent経由でのモデル・ヘルス・iSM取得 |
+| Dell EMC NX3240 | - | モデル・システムヘルス・iSM接続状態、OMSAが報告する片系AC入力喪失時のヘルス判定 |
 | PowerEdge R630 | CentOS 7 | 既存スクリプトと更新後のZabbixテンプレート及び共通タグの互換性 |
+| PowerEdge R730 / R740xd2 / T320 / T620 / T630 | CentOS 7 / Ubuntu (機種・環境による) | 既存監視スクリプトとは分離した環境でのモデル・システムヘルス・iSM接続状態の取得 |
 
-検証範囲には差があり、全機種の全アイテムや新しいUserParameter経由の取得まで確認済みという意味ではありません。<br>
-特にNX3240の追加検証は基本取得とシステムヘルスの確認、R630は既存スクリプトと更新後テンプレートの確認に限定しています。
+検証範囲は機種によって異なります。全機種で全アイテムやiSM-SNMPによる取得を検証済みという意味ではありません。<br>
+R260以外のOMSA搭載機種では既存監視との互換性を重視し、iSMが非対応・未導入の場合は `Unsupported` を返します。<br>
+上記は個別に確認できた範囲です。運用環境への展開後は各ホストの最新データと異常通知を確認してください。
 
 <a id="omsa-version-compat"></a>
 
 ## 🔄 OMSA 11.0 / 11.1互換について
 
-スクリプトv2.0.3では、OMSA 11.0.0.0と11.1.0.0の両方を同一コードで扱えるよう、`omreport`の解析方法を共通化しています。
+v2.0.3で導入したOMSA 11.0.0.0/11.1.0.0互換処理はv2.0.4でも維持しており、両方を同一コードで扱えるよう、`omreport`の解析方法を共通化しています。
 
 従来は一部で`awk '{print $3}'`等の固定列を参照していましたが、OMSAのバージョンやコマンドによって空白位置や単位表記が変わると誤取得する可能性があります。
 現在は可能な限り`項目名 : 値`を基準に取得します。
@@ -194,14 +196,15 @@ OMSA、iDRAC、Redfish、perccli等が提供する全ての細かい情報を網
 スクリプトは、原則として以下の順番で情報取得を試みます。
 
 1. OMSA `omreport`
-2. ローカルコマンド
+2. iSM-SNMP (専用設定を有効にした場合、対応項目のみ)
+3. ローカルコマンド
 	- `dmidecode`
 	- `ipmitool -I open`
 	- `perccli`
-3. Redfish
-4. `racadm`
+4. Redfish
+5. `racadm`
 
-ただし、項目によって最適な取得元が異なる為、実際の処理では項目ごとに取得元を切り替えます。<br>
+ただし、これは全項目に共通する固定順序ではありません。実際は項目ごとに取得元を切り替え、温度などではRedfishとiSM-SNMPを組み合わせます。<br>
 OMSAで取得できた値は、基本的にそのまま採用します。<br>
 OMSAで取得できなかった項目だけ、OMSA以外の方法で取得を試みます。
 
@@ -212,11 +215,11 @@ OMSAで取得できなかった項目だけ、OMSA以外の方法で取得を試
 | 取得元 | 主な用途 |
 |---|---|
 | OMSA | 既存OMSA監視環境での最優先取得元 |
-| iSM-SNMP (開発中) | 明示設定時の全体ヘルス、ファン、RAM、物理/仮想ディスク、温度、PERCコントローラー手動診断 |
+| iSM-SNMP | 明示設定時の全体ヘルス、ファン、RAM、物理/仮想ディスク、温度、PERCコントローラー手動診断 |
 | dmidecode | モデル、サービスタグ、BIOSバージョン |
 | ipmitool -I open | BMC/iDRAC基本情報、温度、ファン、PSU系センサー |
 | perccli | PERC、RAID、物理ディスク、仮想ディスク、BBU/CV |
-| Redfish | 全体ヘルス、iDRAC FW、温度、ファン、ログ、iDRAC9/10ライセンス補助 |
+| Redfish | 全体ヘルス、iDRAC FW・管理ネットワーク情報、温度、ファン、ログ、iDRAC9/10ライセンス補助 |
 | racadm | iDRACライセンス等の補助取得 |
 
 <a id="discovery"></a>
@@ -236,8 +239,9 @@ OMSAで取得できなかった項目だけ、OMSA以外の方法で取得を試
 
 ## 🚨 監視される主な項目とトリガー
 
-- 物理ディスクの状態
-	- `Trigger: physical disk not online or predictive failure is true`
+- 物理ディスクの状態・故障予測
+	- 状態が `Online`、`Ready`、`Unknown` に該当しない場合に重度の障害判定
+	- 故障予測は別トリガーで判定 (`No` に該当しない場合)
 - 仮想ディスクのRAID種類、サイズ、ステータス
 	- `Trigger: virtual disk status is not ok`
 - ファンの状態、RPM
@@ -253,8 +257,8 @@ OMSAで取得できなかった項目だけ、OMSA以外の方法で取得を試
 - iDRACバージョン
 - iDRAC IPv4アドレス
 - iDRACライセンス
-- サーバー全体のヘルスステータス
-	- `Trigger: if any of the status indicators is not ok`
+- サーバー全体のヘルスステータス (5分間隔で取得)
+- iSMの稼働・iDRAC接続状態 (5分間隔で取得、明示的な異常状態が直近2回連続した場合に警告)
 
 <a id="idrac-license"></a>
 
@@ -310,8 +314,10 @@ bash tests/omsa-redfish-bmc-compat-test.sh
 - `AuthFailed`
 
 `Unsupported`は、非対応や未導入を示す値です。<br>
-原則として、障害扱いにしない想定です。<br>
-`Unknown`、`Timeout`、`AuthFailed`は、環境や項目によって監視上の注意対象にするか検討してください。
+トリガーの扱いは項目ごとに異なります。iSM接続状態では `Unsupported` を障害判定の対象外とします。<br>
+`Unknown`、`Timeout`、`AuthFailed`は、環境や項目によって監視上の注意対象にするか検討してください。<br>
+物理ディスクの状態では取得不明による誤検知を防ぐため `Unknown` を故障判定の対象外としますが、正常を保証する値ではありません。故障予測トリガーは独立して維持します。<br>
+iSM接続状態では `Unknown` も明示的な異常状態として扱い、直近2回連続した場合のみ警告します。
 
 <a id="numeric-fallback"></a>
 
@@ -726,12 +732,24 @@ rootによる直接作成時、既定のzabbixホーム内の認証設定はzabb
 
 <a id="ism-snmp"></a>
 
-## iSM In-band SNMP Get (開発中)
+## 📡 iSM In-band SNMP Get
 
-PowerEdge R260で、iDRAC Service Module (iSM) を経由してホストOSのNet-SNMPからDell固有OIDを取得する方式を検証しています。
-本段階の対象はシステム全体のヘルス、ファンの一覧・状態・RPM、RAMの一覧・状態、物理ディスクの一覧・状態・故障予測、仮想ディスクの一覧・状態・RAID種類・容量、温度センサーの一覧・温度です。
-OMSAによる取得を最優先とし、これらの項目はOMSAで取得できない場合にiSM-SNMP、従来の取得元の順に試します。
-PSU、消費電力、バッテリーの対応は取得経路・機種ごとの情報提供状況に応じて別途検証します。
+v2.0.4から、iDRAC Service Module (iSM) を経由してホストOSのNet-SNMPからDell固有OIDを取得する方式に対応しています。<br>
+PowerEdge R260など、OMSAの導入が難しい環境でも、対応するハードウェア情報を既存のZabbix監視キーで取得できます。
+
+| 監視対象 | iSM-SNMPによる取得内容 |
+|---|---|
+| システム | 全体ヘルス |
+| ファン | Discovery、状態、RPM |
+| RAM | Discovery、状態 |
+| 物理ディスク | Discovery、状態、故障予測 |
+| 仮想ディスク | Discovery、状態、RAID種類、容量 |
+| 温度 | Discovery、温度 (Redfishによる補完あり) |
+| PERCコントローラー | 手動診断による名称・Rollup・Componentヘルス |
+
+OMSAで取得できる場合はOMSAを最優先とします。iSM-SNMPは専用設定を有効にした場合のみ使用し、未設定の既存サーバーの取得経路は変更しません。<br>
+iSM-SNMPでは取得できない項目や異なる構成については、項目ごとに従来の取得元を試します。PSU・消費電力・バッテリーは機種が提供する情報及び既存の取得元に依存し、R260の検証構成では未取得となる項目があります。<br>
+iSM自体の接続状態を確認する [iSMのZabbix監視](#ism-zabbix-monitoring) は、SNMPによるハードウェア情報の取得とは独立しています。
 
 ### 利用条件
 
@@ -774,13 +792,14 @@ defCommunity YOUR_LOCAL_READ_ONLY_COMMUNITY
 bash tests/omsa-ism-snmp-test.sh
 ```
 
-`--source` で `iSM-SNMP` が返れば、今回追加した取得元を使っています。
+`--source` で `iSM-SNMP` が返れば、iSM-SNMPから取得しています。
 `--test-ism-snmp` はSNMP経由で全体ヘルスの値が取得できたかを表示し、iSM自身の接続状態を確認する `--test-ism` とは別の診断です。
 RAMはSNMPの行番号ではなくスロット名に基づく `ism-ram:DIMM.Socket.A1` 等のIDを利用します。
 R260のファン名は既存IPMIの `Fan1A` 等と互換性を保ちます。
 正常な0rpmと取得失敗を内部で区別し、既存の返却形式を維持します。
 2026年12月17日にR260で全体ヘルス、ファン7件のDiscovery、代表ファンの状態・RPM、RAM2件のDiscovery・状態が正常に取得できることを確認しました。
-同実機でPERC H355、物理ディスク2件、仮想ディスク1件 (RAID-1) の状態・容量・故障予測も正常取得できました。サーバーをシャットダウンしてラックに設置した後の電源再投入でも、iSM・snmpdの自動起動、localhost限定待受、プロキシ1件、設定権限及び実装済みのDiscoveryを確認しました。Zabbix Agentからの最終検証は別途必要です。
+同実機でPERC H355、物理ディスク2件の状態・故障予測及び仮想ディスク1件 (RAID-1) の状態・RAID種類・容量を取得できました。電源断・再投入後もiSM・snmpdの自動起動、localhost限定待受、プロキシ1件、設定権限及びDiscoveryが維持されることを確認しました。<br>
+Zabbix Agent 7.0.32経由で17項目の取得を確認し、更新後のZabbixテンプレートでは物理・仮想ディスク、ファン、RAM、温度等の取得と共通タグによる絞り込みも確認しました。未提供の項目は空Discovery又は `Unsupported` を維持します。
 
 ### iSM-SNMPによるストレージ監視
 
@@ -789,7 +808,7 @@ R260のファン名は既存IPMIの `Fan1A` 等と互換性を保ちます。
 コントローラーは `ism-ctrl:RAID.Slot.2-1` 等の専用IDで識別するため、異なるコントローラーで同じディスクIDが存在しても混同しません。
 SNMPの行Indexは恒久的なIDとして使用しません。
 対応付けできない構成・不完全な一覧はSNMPのDiscoveryとして採用せず、既存の取得経路を試します。
-初期実装の対応対象はRAID FQDDを持つ、検証した形式のディスクです。非RAID、NVMe独自構成等のFQDD形式は別途検証します。
+対応対象はRAID FQDDを持つ、検証した形式のディスクです。非RAID、NVMe独自構成等のFQDD形式は未検証です。
 
 既存OMSA/perccli用の数値コントローラーIDの取得処理は維持します。
 iSM-SNMPによって新規発見されたIDは専用の取得元で取得し、SNMPが失敗した場合に別の数値コントローラーIDを推測して問い合わせることはありません。
@@ -924,6 +943,8 @@ zabbix_agentd -t 'omsa.ismstatus'
 コマンドの終了コードが異常の場合は、正常メッセージが含まれていても `OK` にしません。
 既存のシステムヘルスや取得優先順位とは独立しています。
 
+<a id="ism-zabbix-monitoring"></a>
+
 ### iSMのZabbix監視
 
 `dell-omsa-template-ja.xml` に `omsa.ismstatus` の文字列アイテムを追加しました。<br>
@@ -943,14 +964,14 @@ zabbix_agentd -t 'omsa.ismstatus'
 異なる異常状態が続いた場合も2回連続の異常に該当し、次に `OK` または `Unsupported` が得られれば自動復旧します。<br>
 iSMを使用していないOMSA搭載サーバーでは、`Unsupported` が通常の文字列として取得され、iSMのトリガーは障害になりません。<br>
 データ未取得そのものに対するiSM専用のnodataトリガーは追加していません。<br>
-併せて、システムヘルス (`omsa.status`) の取得間隔を24時間から5分へ短縮しました。既存の監視キー・UUID・Discovery・その他のトリガーは維持します。
+併せて、システムヘルス (`omsa.status`) の取得間隔を24時間から5分へ短縮しました。既存の監視キー・UUID・Discoveryは維持します。物理ディスク状態のトリガーでは誤検知防止として `Unknown` を除外していますが、その他の既存トリガー条件は維持します。
 
 既存のテンプレートへ再インポートすると、そのテンプレートをリンクしているすべてのホストに変更が反映されます。<br>
 事前に現在のテンプレートをエクスポートして保存し、各ホストのスクリプトとUserParameterが `omsa.ismstatus` に対応していることを確認してください。<br>
 現行のAgent設定にそのキーがない場合は、先に設定を更新し、稼働中のAgentへ反映してください。旧Agent設定のままではキー自体が監視不可になる可能性があります。<br>
 テンプレートのインポートでは既存のテンプレートを更新し、既存アイテムの削除やテンプレートのリンク解除・クリアは行わないでください。<br>
 対象ホストに同じキーの独自アイテムを追加済みの場合は、既存アイテムとの競合にも注意してください。
-SNMPによるハードウェア取得は[iSM In-band SNMP Get (開発中)](#ism-snmp)を参照してください。
+SNMPによるハードウェア取得は[📡 iSM In-band SNMP Get](#ism-snmp)を参照してください。
 
 回帰テスト:
 
@@ -1092,27 +1113,21 @@ bash tests/omsa-template-compat-test.sh
 bash tests/omsa-security-compat-test.sh
 ```
 
-<a id="changes-203"></a>
+<a id="changes-204"></a>
 
-## 📝 v2.0.3での主な変更
+## 📝 v2.0.4での主な変更
 
-- OMSA実行パスは、明示的な`OMSABIN`設定を優先し、次に`/usr/local/sbin/omreport`の互換ラッパー、最後にDell純正パスを選択します。従来環境ではラッパー不在なら既存パスを使用します。
-- OMSA 11.1.0.0の一部環境で`chassis remoteaccess` / `chassis bmc`にiDRACのIPv4情報が含まれない場合、`system summary`のRemote Access Controller節からIPv4・サブネット・ゲートウェイを補完します。OS側NICのIPは混同しません。
-- OMSA物理ディスクID（例: `0:1:0`）のコロンが消える解析不具合を修正し、Discoveryの重複や物理ディスク状態の`Unknown`を防止します。
-- OMSA 11.0.0.0 / 11.1.0.0の両実機でOMSA認識と物理ディスクDiscoveryを確認し、代表的な状態・予測故障取得も検証しました。RAID冗長性低下の検知は、仮想ディスク監視と既存トリガーが担当します。
-- OMSA解析、実行パス、iDRAC IPv4、物理ディスクIDについての回帰テストを追加・確認しています。テストデータには文書用IPアドレスを使用し、実機の識別情報は記載しません。
-- Zabbixテンプレート、監視キー、sudoers設定の変更はありません。
+- PowerEdge R260等のOMSA未導入環境で、iSM In-band SNMP Getによるシステムヘルス、ファン、RAM、物理・仮想ディスク及び温度の取得に対応しました。
+- iSM接続状態の監視を追加しました。5分間隔の取得で直近2回連続して異常となった場合に警告し、未導入等の `Unsupported` は対象外とします。
+- RedfishによるiDRAC管理ネットワーク・ライセンス取得を改善し、対応する構成でDIMM最大温度を補完できるようにしました。
+- 無効・曖昧なPSUセンサーや未提供の消費電力・バッテリー情報を正常値として補完しないようにしました。従来の数値アイテムとの互換性は維持します。
+- システムヘルスの取得間隔を24時間から5分へ短縮し、既存の `Application` タグを維持したまま共通タグ `template: dell-omsa` を追加しました。
+- 物理ディスク状態の `Unknown` を故障判定対象から除外し、取得不明時の誤検知を防止します。故障予測や他の既存ハードウェアトリガーは維持します。
+- 監視実行時の管理操作制限、キャッシュ及びRedfish認証設定の安全性を改善しました。root管理下への実行経路の移行は別途必要です。
+- 旧世代のOMSA搭載機種を含む実機検証を行い、回帰テスト12種類・612件を確認しました。
 
-確認例（既存監視を停止・再起動する必要はありません）。
-
-```shell
-bash tests/omsa-parser-compat-test.sh
-bash tests/omsa-binary-selection-test.sh
-bash tests/omsa-bmc-ipv4-compat-test.sh
-bash tests/omsa-redfish-bmc-compat-test.sh
-bash tests/omsa-pdisk-id-compat-test.sh
-/home/zabbix/.sh/omsa.sh --backend-status
-```
+既存の監視キー・UUID・Discovery及び配置方法との互換性を維持しています。監視スクリプトとUserParameterを更新してから、Zabbixの標準テンプレートを再インポートしてください。<br>
+変更点の詳細及び過去のバージョン履歴は [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 <a id="notes"></a>
 
@@ -1125,7 +1140,7 @@ bash tests/omsa-pdisk-id-compat-test.sh
 - iDRAC8以下ではRedfishでライセンス取得できない前提です。
 - iDRAC9/10ではDell OEMの`DellLicenses`を優先し、旧APIの`DellLicenseCollection`にも対応します。
 - iDRAC10はBasic認証だけを前提にしない方針ですが、現時点では実機未検証です。
-- `Unsupported`は非対応や未導入を表す為、原則として障害扱いしない想定です。
+- `Unsupported`は非対応や未導入を表す値です。トリガーの扱いは項目ごとに異なり、iSM接続状態では障害判定の対象外とします。
 - `Unknown`や`Timeout`は監視上の注意対象にするか検討してください。
 - `perccli`の物理ディスクIDは`32:0`のような`EID:Slt`形式になる場合があります。
 - OMSAの物理ディスクID`0:1:0`とは表記が異なる為、取得元を切り替える場合はZabbix上で別アイテムとして再検出される可能性があります。
