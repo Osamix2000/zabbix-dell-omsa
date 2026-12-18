@@ -96,10 +96,13 @@ ISMSNMPRun() {
 }
 
 OMSA_MODE="unavailable"
+OMSA_CHASSIS=$'SEVERITY : COMPONENT\nCritical : Memory'
+OMSA_PSU=""
 OMSARun() {
 	[ "$OMSA_MODE" = "online" ] || return 1
 	case "$*" in
-		chassis) printf 'SEVERITY : COMPONENT\nCritical : Memory\n' ;;
+		chassis) printf '%s\n' "$OMSA_CHASSIS" ;;
+		"chassis pwrsupplies") printf '%s\n' "$OMSA_PSU" ;;
 		"chassis memory") printf 'Index : 0\nStatus : Critical\n' ;;
 		"chassis memory index=0") printf 'Status : Critical\n' ;;
 		"chassis fans") printf 'Index : 0\n' ;;
@@ -183,6 +186,62 @@ SOURCE_ONLY=1
 AssertEq "OMSA fan discovery priority" "OMSA" "$(FanDiscovery)"
 AssertEq "OMSA RAM source fixed" "OMSA" "$(RAMDiscovery)"
 SOURCE_ONLY=0
+
+# 実機で確認したAC入力喪失の出力形式を模擬する。意図的な片系運用でも
+# OMSAが報告する異常を別取得元のOKやもう片方のPSUのOKで隠さない。
+OMSA_CHASSIS='Health
+
+Main System Chassis
+
+SEVERITY : COMPONENT
+Ok       : Fans
+Ok       : Intrusion
+Ok       : Memory
+Critical : Power Supplies
+Ok       : Power Management
+Ok       : Processors
+Ok       : Temperatures
+Ok       : Voltages
+Ok       : Hardware Log'
+OMSA_PSU='Power Supplies Information
+
+Main System Chassis Power Supplies: Critical
+
+Individual Power Supply Elements
+
+Index                    : 0
+Status                   : Critical
+Location                 : PS1 Status
+Type                     : AC
+Online Status            : Presence Detected
+                         : AC Lost
+Power Monitoring Capable : Yes
+
+Index                    : 1
+Status                   : Ok
+Location                 : PS2 Status
+Type                     : AC
+Online Status            : Presence Detected
+Power Monitoring Capable : Yes'
+AssertEq "OMSA AC lost chassis health remains Failure" "Failure" "$(SystemStatus)"
+AssertEq "OMSA AC lost PSU remains Critical" "Critical" "$(PsuStatus 0)"
+AssertEq "OMSA other PSU remains OK" "OK" "$(PsuStatus 1)"
+DISCOVERY="$(PsuDiscovery)"
+AssertEq "both installed PSU IDs preserved" $'0\n1' "$(printf '%s\n' "$DISCOVERY" | sed -n 's/.*"{#PSU}": "\([^"]*\)".*/\1/p')"
+SOURCE_ONLY=1
+AssertEq "OMSA AC lost chassis source" "OMSA" "$(SystemStatus)"
+AssertEq "OMSA AC lost PSU source" "OMSA" "$(PsuStatus 0)"
+AssertEq "OMSA PSU discovery source" "OMSA" "$(PsuDiscovery)"
+SOURCE_ONLY=0
+
+# 両系とも正常になった場合の復旧も確認する。
+OMSA_CHASSIS="${OMSA_CHASSIS/Critical : Power Supplies/Ok       : Power Supplies}"
+OMSA_PSU="${OMSA_PSU/Main System Chassis Power Supplies: Critical/Main System Chassis Power Supplies: Ok}"
+OMSA_PSU="${OMSA_PSU/Status                   : Critical/Status                   : Ok}"
+OMSA_PSU="${OMSA_PSU/$'\n                         : AC Lost'/}"
+AssertEq "OMSA AC restored chassis health" "OK" "$(SystemStatus)"
+AssertEq "OMSA AC restored PSU health" "OK" "$(PsuStatus 0)"
+AssertEq "OMSA other PSU health after restore" "OK" "$(PsuStatus 1)"
 
 echo "iSM In-band SNMP Get compatibility test: OK"
 echo

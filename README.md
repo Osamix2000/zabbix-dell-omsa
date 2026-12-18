@@ -65,9 +65,23 @@ OMSAが無い環境やOMSAで取得できない項目は、`dmidecode`、`ipmito
 | 種別 | バージョン |
 |---|---|
 | スクリプト | 2.0.3 |
-| OMSA | 11.0.0.0 / 11.1.0.0 |
-| Zabbix | 7.0.31 |
+| OMSA | 9.4系 / 11.0.0.0 / 11.1.0.0 |
+| Zabbix | 7.0.31 / 7.0.32 |
 | perccli | 007.1020.0000.0000 |
+
+### 開発版の実機検証範囲
+
+| 機種 | OS | 確認済みの範囲 |
+|---|---|---|
+| PowerEdge R260 | Ubuntu 26.04.1 | iSM-SNMP・Redfishによる主要な監視項目、Zabbix 7.0.32での取得と共通タグによる絞り込み |
+| PowerEdge R540 | Ubuntu 24.04.5 | 既存OMSAと開発版のDiscovery及び個別監視値、iSM接続状態の取得 |
+| PowerEdge R530 | Ubuntu 26.04.1 | 既存OMSAと開発版のDiscovery及び個別監視値、iSM接続状態の取得 |
+| PowerEdge R720xd | CentOS 7 | 既存OMSAと開発版のDiscovery及び個別監視値、iSM未導入時の判定 |
+| Dell EMC NX3240 | - | 開発版の機種名・システムヘルス・iSM接続状態、OMSAのAC入力喪失に対するシステムヘルス判定 |
+| PowerEdge R630 | CentOS 7 | 既存スクリプトと更新後のZabbixテンプレート及び共通タグの互換性 |
+
+検証範囲には差があり、全機種の全アイテムや新しいUserParameter経由の取得まで確認済みという意味ではありません。<br>
+特にNX3240の追加検証は基本取得とシステムヘルスの確認、R630は既存スクリプトと更新後テンプレートの確認に限定しています。
 
 <a id="omsa-version-compat"></a>
 
@@ -832,6 +846,10 @@ OMSAが取得できない場合は `ipmitool -I open sdr type "Power Supply"` �
 無効なセンサーは発見対象外とし、同名の複数センサーは個別に識別できないため採用しません。
 R260の実機ではSNMP/RedfishのPSU専用情報が無く、IPMIのPSUセンサーもDisabledと確認できたため、PSU Discoveryは空が期待されます。
 既存のOMSA PSU取得処理は変更していません。
+
+複数のPSUを搭載していて一方のみAC給電している構成でも、監視値はOMSAの報告に従います。<br>
+例えば片側PSUが `Critical` / `AC Lost`、もう片側が `OK` の場合は、システムヘルスを `Failure`、各PSUの状態を `Critical` / `OK` として保持します。<br>
+意図した片系給電かどうかをスクリプトが推測して正常値に置換することはありません。片系給電が運用上許容されている場合の通知方針は、対象ホストの運用要件に合わせて判断してください。<br>
 IPMIのみで実際にPSU情報を提供する別機種での実機確認及び連続取得性能の検証は今後行います。
 
 ```shell
