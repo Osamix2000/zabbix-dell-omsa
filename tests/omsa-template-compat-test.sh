@@ -78,6 +78,18 @@ check("no longer an issue after a later transient failure", not problem(["Unknow
 for state in ("", "NotRunningSomething", "notrunning", "UnknownStatus", "Unsupported", "OK"):
 	check(f"unlisted token {state!r} is not an alarm", not problem([state, state]))
 
+# 本番運用でのディスク状態取得不明時の誤検知防止を維持する。
+pd_trigger = next((node for node in template.iter("trigger_prototype") if node.findtext("uuid") == "9f5aad22e6554cda94b59af375bc133c"), None)
+check("existing physical disk status trigger preserved", pd_trigger is not None and pd_trigger.findtext("priority") == "HIGH")
+pd_match = re.fullmatch(r'find\(/Template OMSA/omsa\.pdstatus\[\{#PDISK\},\{#CONTROLLER\},status\],#1,"iregexp","([^"]+)"\)=0', pd_trigger.findtext("expression", ""))
+check("physical disk status trigger uses expected last-value expression", pd_match is not None)
+check("physical disk Unknown exclusion preserved", pd_match.group(1) == "Unknown|Online|Ready")
+pd_regex = re.compile(pd_match.group(1), re.IGNORECASE)
+for state in ("Online", "Ready", "Unknown", "unknown"):
+	check(f"physical disk {state} does not trigger failure", bool(pd_regex.search(state)))
+for state in ("Failed", "Offline", "Predictive Failure"):
+	check(f"physical disk {state} remains a failure in the model", not pd_regex.search(state))
+
 # Existing discovery identities / monitored keys are not renamed by the new item.
 expected_discovery_keys = {
 	"omsa.battdiscovery", "omsa.fandiscovery", "omsa.pddiscovery",

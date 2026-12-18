@@ -514,7 +514,7 @@ smartctlやOMSA等で確認し、故障する前に交換を検討してくだ�
                             <trigger_prototypes>
                                 <trigger_prototype>
                                     <uuid>9f5aad22e6554cda94b59af375bc133c</uuid>
-                                    <expression>find(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},status],#1,&quot;iregexp&quot;,&quot;Online|Ready&quot;)=0</expression>
+                                    <expression>find(/Template OMSA/omsa.pdstatus[{#PDISK},{#CONTROLLER},status],#1,&quot;iregexp&quot;,&quot;Unknown|Online|Ready&quot;)=0</expression>
                                     <name>物理ディスク: {#PDISK}が故障しました</name>
                                     <priority>HIGH</priority>
                                     <description>smartctlまたはOMSAでディスクの状態を確認してください。
